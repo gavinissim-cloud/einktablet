@@ -92,7 +92,7 @@ export function wordsIn(truth, box) {
 }
 
 export function sse(data) {
-  const chunk = { candidates: [{ content: { role: "model", parts: [{ text: "…", thought: true }, { text: JSON.stringify(data) }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10000, candidatesTokenCount: 200, thoughtsTokenCount: 300 } };
+  const chunk = { candidates: [{ content: { role: "model", parts: [{ text: "…", thought: true }, { text: JSON.stringify(data) }] }, finishReason: "STOP" }] };
   return { status: 200, headers: { "content-type": "text/event-stream", "access-control-allow-origin": "*" }, body: `data: ${JSON.stringify(chunk)}\r\n\r\n` };
 }
 
@@ -111,19 +111,13 @@ export async function installFake(page, truth, opts = {}) {
     const body = route.request().postDataJSON();
     const parts = body.contents[0].parts;
     const raw = JSON.stringify(parts.filter((p) => p.text));
-    const kind = raw.includes("write exactly the letters drawn in it") ? "words" : raw.includes("readings that its pen strokes most look like") ? "options" : raw.includes("candidate spellings") ? "pick" : raw.includes("each one handwritten line cut out of a page") ? "lines" : "page";
+    const kind = raw.includes("readings that its pen strokes most look like") ? "options" : /ONE handwritten (Hebrew )?word/.test(raw) ? "words" : raw.includes("candidate spellings") ? "pick" : raw.includes("each one handwritten line cut out of a page") ? "lines" : "page";
     const n = ++stats[kind];
     (stats.raw ||= []).push({ kind, raw });
     if (opts.delay) await new Promise((r) => setTimeout(r, opts.delay));
     if (opts.delayFor) { const d = opts.delayFor(kind, n); if (d === Infinity) return; await new Promise((r) => setTimeout(r, d)); } // Infinity: never answers
     const f = opts.fail?.(kind, n, url);
     if (f) return route.fulfill(err(f.status, f.message));
-    // Google stopping an answer part-way: half an answer, then a blocked prompt
-    if (opts.block?.(kind, n, url)) {
-      const half = { candidates: [{ content: { role: "model", parts: [{ text: '{"lines": [{"image": 1, "' }] } }], usageMetadata: { promptTokenCount: 5000, candidatesTokenCount: 12 } };
-      const stop = { promptFeedback: { blockReason: "OTHER" }, usageMetadata: { promptTokenCount: 5000, candidatesTokenCount: 12 } };
-      return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "access-control-allow-origin": "*" }, body: `data: ${JSON.stringify(half)}\r\n\r\ndata: ${JSON.stringify(stop)}\r\n\r\n` });
-    }
     const boxes = await page.evaluate(() => window.__boxes).catch(() => null);
     if (!boxes) return route.abort().catch(() => {});
     const numbered = [];
@@ -136,7 +130,7 @@ export async function installFake(page, truth, opts = {}) {
         let text = wordsIn(truth, await boxOf(data)).join(" ");
         if (opts.emptyWord && text === opts.emptyWord) text = "";
         if (opts.wordText) text = opts.wordText(text);
-        words.push({ image: k, text, sure: true, ...(opts.wordOptions ? { options: opts.optionsFor?.(text) || [text, text + "ה", "ו" + text] } : {}) });
+        words.push({ image: k, text, sure: true });
       }
       return route.fulfill(sse({ words }));
     }
@@ -171,18 +165,13 @@ export const corrupt = (fake, truth) => {
   return fake;
 };
 
-export async function start(FILE, { writer = "Tester", wordCheck = true } = {}) {
+export async function start(FILE, { writer = "Tester" } = {}) {
   const { browser, ctx } = await launch();
   const page = await ctx.newPage();
-  // Most tests are about the word check: on every page (the converter's default is off, with a
-  // "Check every word" button per page; tests/t22-check-button.mjs).
-
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.stack));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   await page.goto("file://" + FILE);
-  // (set once the page is open: the converter reads it only when a page is read)
-  if (wordCheck) await page.evaluate(() => { const k = (/english/.test(location.pathname) ? "he-en:" : "") + "word_check"; if (!localStorage.getItem(k)) localStorage.setItem(k, "on"); });
   return { browser, ctx, page, errors };
 }
 
@@ -196,8 +185,7 @@ export const dbDump = (page) => page.evaluate(async () => ({ docs: await getAll(
 
 /** Made-up words in the line reading (the word-by-word check must catch them). */
 export const corruptLines = (text) => {
-  // One word made up from the sentence (the word check catches it: it changes a line only where it keeps most of it).
-  if (text.startsWith("באשתו")) return text.replace("באשתו", "כשנאנס");
+  if (text.startsWith("באשתו")) return "כשנאנס וחייב בתשלומי׳ כאילו הגיע זמן דאז של זה";
   if (text.startsWith("שלום")) return text.replace("לכולם,", "לכולם");
   return text;
 };

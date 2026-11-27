@@ -190,12 +190,7 @@ function forMixed(text, ...pairs) {
 if (MIXED) document.body.classList.add("mixed");
 
 // ---------- Settings ----------
-// Gemini Flash 3.6, not "latest": Flash 3.7 and 3.8 (what "gemini-flash-latest" became) stop most
-// answers to line and word pictures part-way (Google blocks them, reason "OTHER"); on the ivrit.ai
-// handwriting benchmark 3.6 read better overall (30.9% of words wrong against 39.1%), about a third
-// cheaper and several times faster. If Google retires it, "latest" is used instead.
-const DEFAULT_MODEL = "gemini-3.6-flash", LATEST_MODEL = "gemini-flash-latest";
-let fastModel = DEFAULT_MODEL;
+const DEFAULT_MODEL = "gemini-flash-latest";
 const AUTO = "auto";
 let autoModel = null; // the best model this key can use, found once per session
 function chosenModel() { try { return LS.getItem("gemini_model") || AUTO; } catch { return AUTO; } }
@@ -205,10 +200,6 @@ function readMode() { try { return LS.getItem("read_mode") === "careful" ? "care
 function setReadMode(m) { try { LS.setItem("read_mode", m); } catch {} }
 // Gemini's 5 readings of every word, prepared in the background after a page is read.
 function autoWordOptions() { try { return LS.getItem("auto_options") !== "off"; } catch { return true; } }
-// The word check (every word read again on its own) is most of a page's price: about 28¢ of 40¢ on a
-// dense page. It runs when the person asks for it on a page ("Check every word"), or on every page
-// when they choose so in Settings.
-function autoWordCheck() { try { return LS.getItem("word_check") === "on"; } catch { return false; } }
 try {
   if (LS.getItem("settings_version") !== "2") {
     LS.removeItem("gemini_model"); // earlier versions chose the slow model by default
@@ -218,7 +209,7 @@ try {
 function getModel() {
   const m = chosenModel();
   if (m !== AUTO) return m;
-  return readMode() === "careful" ? autoModel || fastModel : fastModel;
+  return readMode() === "careful" ? autoModel || DEFAULT_MODEL : DEFAULT_MODEL;
 }
 // Fast: light thinking per line (seconds). Most careful: deep thinking (much slower).
 const lineThinking = () => (readMode() === "careful" ? "HIGH" : "LOW");
@@ -229,10 +220,10 @@ async function pickBestModel() {
     const models = (await listModels()).map((m) => m.id).filter((id) => /pro/i.test(id) && !/preview|exp|tts|vision|lite|customtools/i.test(id));
     const version = (id) => parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || "0");
     models.sort((a, b) => (/latest/.test(b) - /latest/.test(a)) || version(b) - version(a));
-    autoModel = models[0] || fastModel;
+    autoModel = models[0] || DEFAULT_MODEL;
   } catch (e) {
-    console.warn("Couldn't list models, using", fastModel, e);
-    autoModel = fastModel;
+    console.warn("Couldn't list models, using", DEFAULT_MODEL, e);
+    autoModel = DEFAULT_MODEL;
   }
 }
 function setModel(m) { try { LS.setItem("gemini_model", m); } catch {} }
@@ -534,105 +525,6 @@ function levelPage(src) {
 }
 
 /**
- * Where the writing is in a photo, in pixels {x, y, w, h}, or null for the whole picture. A phone
- * photo often shows the table or cloth around the page, and the page has empty space, its printed
- * lines, a margin line and punch holes: lines found there are read by Gemini (paid, and junk text)
- * and every line's picture takes in the edges. First the paper (the bright, smooth part, as one
- * piece), then the writing on it: clearly dark ink, without long thin strokes (printed lines).
- */
-function writingArea(src) {
-  const scale = Math.min(1, 500 / Math.max(src.width, src.height));
-  const W = Math.max(1, Math.round(src.width * scale)), H = Math.max(1, Math.round(src.height * scale));
-  const c = document.createElement("canvas"); c.width = W; c.height = H;
-  const g = c.getContext("2d", { willReadFrequently: true });
-  g.drawImage(src, 0, 0, W, H);
-  const px = g.getImageData(0, 0, W, H).data, gray = new Float32Array(W * H);
-  for (let i = 0; i < W * H; i++) gray[i] = px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114;
-  // Paper: smooth (a table, cloth or wood has texture; light on a page changes only slowly) and not
-  // dark. Its texture is measured over a small patch, so that ink and printed lines on it, and a
-  // shadow across it, hardly count.
-  const tex = new Float32Array(W * H);
-  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; tex[i] = Math.abs(gray[i + 1] - gray[i - 1]) + Math.abs(gray[i + W] - gray[i - W]); }
-  const I = new Float64Array((W + 1) * (H + 1));
-  for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += tex[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row; } }
-  const R = 4, patch = (x, y) => { const a = Math.max(0, x - R), b = Math.max(0, y - R), c2 = Math.min(W, x + R + 1), d = Math.min(H, y + R + 1); return (I[d * (W + 1) + c2] - I[b * (W + 1) + c2] - I[d * (W + 1) + a] + I[b * (W + 1) + a]) / ((c2 - a) * (d - b)); };
-  const tones = Array.from(gray).sort((a, b) => a - b), light = tones[Math.floor(tones.length * 0.9)];
-  // Rough and smooth parts of a photo apart (Otsu's threshold on the patches' texture).
-  const tv = []; for (let y = 0; y < H; y += 3) for (let x = 0; x < W; x += 3) tv.push(Math.min(63, patch(x, y)) | 0);
-  const th = new Array(64).fill(0); for (const v of tv) th[v]++;
-  let ts = 0; for (let t = 0; t < 64; t++) ts += t * th[t];
-  let tsB = 0, twB = 0, tBest = 0, tThr = 8;
-  for (let t = 0; t < 64; t++) { twB += th[t]; if (!twB) continue; const wF = tv.length - twB; if (!wF) break; tsB += t * th[t]; const v = twB * wF * (tsB / twB - (ts - tsB) / wF) ** 2; if (v > tBest) { tBest = v; tThr = t; } }
-  const bright = new Uint8Array(W * H);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; bright[i] = patch(x, y) <= tThr && gray[i] > light * 0.6 ? 1 : 0; }
-  // The paper: the columns, then the rows (within those columns), that are mostly bright and smooth.
-  // Thin printed lines, ink and punch holes hardly change that; cloth, wood and shadow do.
-  // (averaged over a few rows or columns: on lined paper, rows of printed line and rows between
-  // them take turns being rough and smooth)
-  const avg = (a, k) => a.map((_, i) => { let s = 0, n = 0; for (let d = -k; d <= k; d++) if (a[i + d] !== undefined) { s += a[i + d]; n++; } return s / n; });
-  const longestRun = (frac, lim) => { let s = -1, bs = 0, be = -1; for (let k = 0; k <= frac.length; k++) { if (k < frac.length && frac[k] >= lim) { if (s < 0) s = k; } else if (s >= 0) { if (k - 1 - s > be - bs) { bs = s; be = k - 1; } s = -1; } } return be >= bs ? [bs, be] : null; };
-  const colF = new Array(W).fill(0);
-  for (let x = 0; x < W; x++) { let n = 0; for (let y = 0; y < H; y++) n += bright[y * W + x]; colF[x] = n / H; }
-  colF.splice(0, W, ...avg(colF, Math.round(W * 0.01)));
-  // (a column or row of table or cloth is smooth in under 15% of it; of paper in over 35%, even where
-  // it is written on, ink and printed lines being texture too. A page filling the picture: all of it)
-  const PAPER = 0.25, cr = longestRun(colF, PAPER);
-  if (!cr) return null;
-  const rowF = new Array(H).fill(0);
-  for (let y = 0; y < H; y++) { let n = 0; for (let x = cr[0]; x <= cr[1]; x++) n += bright[y * W + x]; rowF[y] = n / (cr[1] - cr[0] + 1); }
-  rowF.splice(0, H, ...avg(rowF, Math.round(H * 0.025)));
-  const rr = longestRun(rowF, PAPER);
-  if (!rr) return null;
-  const paper = { x0: cr[0], x1: cr[1], y0: rr[0], y1: rr[1] }, most = (cr[1] - cr[0] + 1) * (rr[1] - rr[0] + 1);
-  if (!paper || most < W * H * 0.15) return null; // no clear page: the whole picture, as before
-  const m = Math.round(Math.min(W, H) * 0.01); // a little in from the paper's edge (its shadow)
-  const px0 = paper.x0 + m, px1 = paper.x1 - m, py0 = paper.y0 + m, py1 = paper.y1 - m;
-  if (px1 - px0 < W * 0.2 || py1 - py0 < H * 0.2) return null;
-  // The writing on the paper: pen ink, clearly darker than the paper.
-  const vals = []; for (let y = py0; y <= py1; y += 2) for (let x = px0; x <= px1; x += 2) vals.push(gray[y * W + x]);
-  vals.sort((a, b) => a - b);
-  const dark = vals[Math.floor(vals.length * 0.005)], paperV = vals[Math.floor(vals.length * 0.5)];
-  const inkThr = dark + (paperV - dark) * 0.5;
-  const ink = new Uint8Array(W * H);
-  for (let y = py0; y <= py1; y++) for (let x = px0; x <= px1; x++) if (gray[y * W + x] < inkThr) ink[y * W + x] = 1;
-  for (let y = py0; y <= py1; y++) for (let x = px0; x <= px1;) { // printed lines: long thin strokes across
-    if (!ink[y * W + x]) { x++; continue; }
-    const s = x; while (x <= px1 && ink[y * W + x]) x++;
-    if (x - s > W * 0.12) for (let k = s; k < x; k++) ink[y * W + k] = 0;
-  }
-  for (let x = px0; x <= px1; x++) for (let y = py0; y <= py1;) { // a margin line: a long thin stroke down
-    if (!ink[y * W + x]) { y++; continue; }
-    const s = y; while (y <= py1 && ink[y * W + x]) y++;
-    if (y - s > H * 0.12) for (let k = s; k < y; k++) ink[k * W + x] = 0;
-  }
-  const rows = new Array(H).fill(0), cols = new Array(W).fill(0); let total = 0;
-  for (let y = py0; y <= py1; y++) for (let x = px0; x <= px1; x++) if (ink[y * W + x]) { rows[y]++; cols[x]++; total++; }
-  if (total < 50) return null;
-  // Where the ink is, without the last specks at its edges (dust, a stray dot).
-  const span = (a, lo, hi) => { let acc = 0, s = lo, e = hi; for (let k = lo; k <= hi; k++) { acc += a[k]; if (acc > total * 0.002) { s = k; break; } } acc = 0; for (let k = hi; k >= lo; k--) { acc += a[k]; if (acc > total * 0.002) { e = k; break; } } return [s, e]; };
-  const [wy0, wy1] = span(rows, py0, py1), [wx0, wx1] = span(cols, px0, px1);
-  const padY = Math.round(H * 0.05), padX = Math.round(W * 0.03); // about a line's room around the writing (the line finder needs some blank paper around it)
-  const x = Math.max(px0, wx0 - padX), y = Math.max(py0, wy0 - padY), x2 = Math.min(px1, wx1 + padX), y2 = Math.min(py1, wy1 + padY);
-  if (x2 - x < W * 0.1 || y2 - y < H * 0.03) return null;
-  // Little to cut away (a scan, a photo taken close): the whole picture, as before (cutting changes
-  // the line finder's measure of the spacing a little, and gains nothing there).
-  if ((x2 - x) * (y2 - y) > W * H * 0.85) return null;
-  return { x: x / scale, y: y / scale, w: (x2 - x) / scale, h: (y2 - y) / scale };
-}
-/** The lines of writing, found only where the writing is (see writingArea), as 0–1000 boxes of the whole picture. */
-function findLinesInWriting(src) {
-  const a = writingArea(src);
-  if (!a) return findLines(src);
-  const c = document.createElement("canvas"); c.width = Math.round(a.w); c.height = Math.round(a.h);
-  c.getContext("2d").drawImage(src, a.x, a.y, a.w, a.h, 0, 0, c.width, c.height);
-  const lines = findLines(c);
-  if (!lines) return null;
-  return lines.map((l) => ({ ...l,
-    top: ((a.y + (l.top / 1000) * a.h) / src.height) * 1000, bottom: ((a.y + (l.bottom / 1000) * a.h) / src.height) * 1000,
-    left: ((a.x + (l.left / 1000) * a.w) / src.width) * 1000, right: ((a.x + (l.right / 1000) * a.w) / src.width) * 1000 }));
-}
-
-/**
  * The lines of writing on a (level) page, top to bottom, as 0–1000 boxes; null
  * when the page doesn't look like lines of writing (then Gemini finds them).
  * Works without blank space between lines: it finds the regular spacing of the
@@ -726,7 +618,7 @@ class ReadError extends Error {}
 // hanging): it is dropped and sent again, instead of holding up the whole page.
 // Deep thinking can be silent for longer before it starts answering.
 const STALL_MS = 40 * 1000, STALL_THINKING_MS = 150 * 1000;
-async function streamOnce(body, signal, model = getModel()) {
+async function streamOnce(body, signal) {
   const own = new AbortController();
   const stop = () => own.abort();
   signal.addEventListener("abort", stop, { once: true });
@@ -735,7 +627,7 @@ async function streamOnce(body, signal, model = getModel()) {
   const alive = () => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; own.abort(); }, wait); };
   alive();
   try {
-    return await streamOnceWith(body, own.signal, alive, model);
+    return await streamOnceWith(body, own.signal, alive);
   } catch (e) {
     if (stalled && !signal.aborted) throw Object.assign(new ReadError("Gemini stopped answering."), { status: 503, stalled: true });
     throw e;
@@ -744,8 +636,8 @@ async function streamOnce(body, signal, model = getModel()) {
     signal.removeEventListener("abort", stop);
   }
 }
-async function streamOnceWith(body, signal, alive, model = getModel()) {
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+async function streamOnceWith(body, signal, alive) {
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${getModel()}:streamGenerateContent?alt=sse`, {
     method: "POST", signal,
     headers: { "Content-Type": "application/json", "x-goog-api-key": getKey() },
     body: JSON.stringify(body),
@@ -758,14 +650,12 @@ async function streamOnceWith(body, signal, alive, model = getModel()) {
   }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
-  let buf = "", text = "", finish = null, usage = null, blocked = null;
+  let buf = "", text = "", finish = null;
   const handle = (block) => {
     for (const line of block.split(/\r?\n/)) {
       if (!line.startsWith("data:")) continue;
       const chunk = JSON.parse(line.slice(5).trim());
       if (chunk.error) throw Object.assign(new ReadError(chunk.error.message || "Gemini error"), { status: chunk.error.code || 500 });
-      if (chunk.usageMetadata) usage = chunk.usageMetadata; // what Google bills for this request (the last chunk has the totals)
-      if (chunk.promptFeedback?.blockReason) blocked = chunk.promptFeedback.blockReason; // Google stopped the answer part-way
       const cand = chunk.candidates?.[0];
       for (const p of cand?.content?.parts || []) if (typeof p.text === "string" && !p.thought) text += p.text;
       if (cand?.finishReason) finish = cand.finishReason;
@@ -783,43 +673,8 @@ async function streamOnceWith(body, signal, alive, model = getModel()) {
     }
   }
   if (buf.trim()) handle(buf);
-  if (blocked) throw Object.assign(new ReadError(`Google blocked Gemini's answer (${blocked}).`), { blocked, usage });
-  return { text, finish, usage };
+  return { text, finish };
 }
-
-// ---------- Picture quality ----------
-// "best" (the default): every picture at Google's default quality for pictures, its highest
-// (1,120 tokens each, however small the picture). "lean", for the accuracy test only (set
-// localStorage picture_quality=lean): the cut-out lines at medium quality (560 tokens) and the
-// single words at low (280), the writer's examples unchanged. Not offered in Settings until
-// the test shows it reads as well.
-function pictureQuality() { try { return LS.getItem("picture_quality") === "lean" ? "lean" : "best"; } catch { return "best"; } }
-const LEAN_LEVEL = { line: "MEDIA_RESOLUTION_MEDIUM", word: "MEDIA_RESOLUTION_LOW" };
-const picture = (data, kind) => ({ inlineData: { mimeType: "image/jpeg", data }, ...(pictureQuality() === "lean" ? { mediaResolution: { level: LEAN_LEVEL[kind] } } : {}) });
-
-// ---------- What each page costs ----------
-// Google's price per million tokens, in US dollars: input, and output (thinking is billed as
-// output). Input that Google already has cached from a recent request with the same beginning
-// (the instructions and the writer's examples) is billed at a tenth. Approximate: check your
-// Google billing for the exact amounts.
-const PRICES = [[/flash-lite/i, 0.30, 2.50], [/flash/i, 0.75, 3.75], [/./, 2.50, 15]];
-const CACHED_SHARE = 0.1;
-const pageCost = new Map(); // page id -> US cents spent on its reading, word check and word choices
-function requestCents(model, u) {
-  if (!u) return 0;
-  const [, inP, outP] = PRICES.find(([re]) => re.test(model));
-  const cached = u.cachedContentTokenCount || 0, prompt = u.promptTokenCount || 0;
-  const out = (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0);
-  return ((prompt - cached + cached * CACHED_SHARE) * inP + out * outP) / 1e4;
-}
-function addCost(pageId, model, usage) {
-  if (!pageId || !usage) return;
-  pageCost.set(pageId, (pageCost.get(pageId) || 0) + requestCents(model, usage));
-}
-const costLabel = (pageId) => {
-  const c = pageCost.get(pageId);
-  return c ? ` · cost about ${c < 0.1 ? "0.1" : c.toFixed(1)}¢` : "";
-};
 
 /** One request: retried when Google is busy, given up after TIMEOUT_MS. */
 // Added to the instructions: Gemini tends to "improve" what people write.
@@ -869,45 +724,29 @@ async function withSlot(fn, low = false) {
 let thinkingRejected = new Set(); // models that refused a thinking setting once
 
 /** One Gemini request returning JSON; retried when Google is busy, given up after TIMEOUT_MS. */
-function askJson(parts, schema, thinking = THINKING, low = false, pageId = null) { return withSlot(() => askJsonNow(parts, schema, thinking, pageId), low); }
-async function askJsonNow(parts, schema, thinking, pageId) {
+function askJson(parts, schema, thinking = THINKING, low = false) { return withSlot(() => askJsonNow(parts, schema, thinking), low); }
+async function askJsonNow(parts, schema, thinking) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   const generationConfig = { responseMimeType: "application/json", responseJsonSchema: schema };
   if (thinking !== "off" && !thinkingRejected.has(getModel())) generationConfig.thinkingConfig = { thinkingLevel: thinking, includeThoughts: true };
   const body = { systemInstruction: { parts: [{ text: INSTRUCTIONS + "\n\n" + EXACT_RULES + abbrevPrompt() + MIXED_RULES }] }, contents: [{ role: "user", parts }], generationConfig };
-  let model = getModel(), switched = false;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
-        const { text, finish, usage } = await streamOnce(body, controller.signal, model);
-        addCost(pageId, model, usage);
+        const { text, finish } = await streamOnce(body, controller.signal);
         if (finish && !["STOP", "FINISH_REASON_UNSPECIFIED"].includes(finish)) throw new ReadError(`Gemini stopped: ${finish}`);
         if (!text) throw new ReadError("Gemini gave no answer.");
         return JSON.parse(text);
       } catch (e) {
         if (e.name === "AbortError") throw new ReadError("Gemini took too long. Try again, or try a clearer photo.");
-        // Blocked part-way by Google: the same request is usually blocked again (and billed again),
-        // so it is sent once to the other Flash model instead, never over and over.
-        if (e.blocked) {
-          addCost(pageId, model, e.usage);
-          if (switched) throw e;
-          switched = true; model = model === "gemini-3.6-flash" ? "gemini-3.5-flash" : "gemini-3.6-flash";
-          console.warn(`Answer blocked by Google (${e.blocked}); asking ${model} instead`);
-          continue;
-        }
-        if (e.status === 400 && generationConfig.thinkingConfig && /think/i.test(e.message)) { thinkingRejected.add(model); delete generationConfig.thinkingConfig; continue; }
+        if (e.status === 400 && generationConfig.thinkingConfig && /think/i.test(e.message)) { thinkingRejected.add(getModel()); delete generationConfig.thinkingConfig; continue; }
         // The automatically chosen model isn't available after all: use Flash.
         const noAllowance = e.status === 429 && /limit:\s*0\b/.test(e.message);
         const noModel = e.status === 404 || (e.status === 400 && /model\b.*\b(not found|not supported|does not exist|is not available)/i.test(e.message));
-        if ((noModel || noAllowance) && chosenModel() === AUTO && model !== fastModel) {
-          console.warn(`${model} not available (${e.message}); using ${fastModel}`);
-          autoModel = fastModel; model = fastModel; continue;
-        }
-        // Flash 3.6 retired by Google: "latest" from then on.
-        if (noModel && model === fastModel && fastModel !== LATEST_MODEL) {
-          console.warn(`${model} not available (${e.message}); using ${LATEST_MODEL}`);
-          fastModel = LATEST_MODEL; if (autoModel === DEFAULT_MODEL) autoModel = LATEST_MODEL; model = LATEST_MODEL; continue;
+        if ((noModel || noAllowance) && chosenModel() === AUTO && getModel() !== DEFAULT_MODEL) {
+          console.warn(`${getModel()} not available (${e.message}); using ${DEFAULT_MODEL}`);
+          autoModel = DEFAULT_MODEL; continue;
         }
         // Busy, a server error, a dropped connection, or a cut-off answer: try again, waiting longer each time.
         const network = e instanceof TypeError && !e.status;
@@ -955,7 +794,6 @@ const WORD_EXAMPLES = 8; // the writer's corrected lines shown with each word re
 // Reading one isolated word needs little thinking; deep thinking is mostly
 // reasoning about meaning, which is what this step is meant to avoid.
 const WORD_THINKING = "LOW";
-const CHECK_KEEP = 0.8; // the word check changes a line only when it keeps at least this share of its words (see onlySuggest)
 
 /**
  * Split one handwritten line into words by the blank space between them.
@@ -1039,21 +877,11 @@ const WORD_SCHEMA = {
   properties: {
     words: {
       type: "array",
-      items: { type: "object", properties: { image: { type: "integer" }, text: { type: "string" }, sure: { type: "boolean" }, options: { type: "array", items: { type: "string" } } }, required: ["image", "text", "sure", "options"] },
+      items: { type: "object", properties: { image: { type: "integer" }, text: { type: "string" }, sure: { type: "boolean" } }, required: ["image", "text", "sure"] },
     },
   },
   required: ["words"],
 };
-// The word's 5 choices are asked for in the same request as its reading: the same picture, read
-// on its own, is then sent (and paid for) once instead of twice. The same instructions as the
-// separate request for choices (optionsPrompt), which is still used for words without them.
-function optionsRule() {
-  return forMixed(` For each image also give "options": the 5 readings that its pen strokes most look like, most likely first: go letter by letter and consider the letters each stroke could be (handwriting look-alikes such as ד/ר/ך, ה/ח/ת, ו/ז/י/ן, ב/כ/פ, ס/ם, ג/נ, ט/מ, ע/צ/א), and marks like ״ ׳. Judge only by what the handwriting looks like, never by what would make sense. Prefer real Hebrew or Aramaic words or abbreviations when the strokes allow them. Each reading different.`, ["and marks like ״ ׳.", "and marks like ״ ׳; in an English word: a/o/u, e/c, i/l/t, n/h/r/u/v, m/rn, d/cl, g/q/y, b/h/k. Keep each word in its own script: never translate or transliterate."], ["Prefer real Hebrew or Aramaic words or abbreviations when the strokes allow them.", "Prefer real Hebrew or Aramaic words or abbreviations, or real English words, when the strokes allow them."]);
-}
-const cleanOptions = (list) => (Array.isArray(list) ? list : []).filter((o) => typeof o === "string" && o.trim() && !(MIXED && hasForeign(o))).map(hebMarksIn).map((o) => o.trim().replace(/\s+/g, " ")).slice(0, 5);
-// The choices that came with the word check, per page reading and line (by its box): one list per word picture.
-const checkOptions = new Map();
-const lineBoxKey = (l) => `${l.top},${l.bottom},${l.left},${l.right}`;
 
 /**
  * The word-by-word step: every word is cut out of the page and all the words
@@ -1061,7 +889,7 @@ const lineBoxKey = (l) => `${l.top},${l.bottom},${l.left},${l.right}`;
  * a sentence or topic to guess from. Returns per line {text, unsure: [words]},
  * or null for lines that couldn't be split into words.
  */
-async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = false, pageId = null) {
+async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = false) {
   const items = []; // {line, pos, box}
   const perLine = lines.map((line, i) => {
     const h = line.bottom - line.top;
@@ -1080,31 +908,23 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
   for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [items[i], items[j]] = [items[j], items[i]]; }
   const texts = lines.map((_, i) => (perLine[i] ? new Array(perLine[i]).fill(null) : null));
   const sure = lines.map((_, i) => (perLine[i] ? new Array(perLine[i]).fill(true) : null));
-  const options = lines.map((_, i) => (perLine[i] ? new Array(perLine[i]).fill(null) : null));
   const batches = [];
   for (let i = 0; i < items.length; i += WORD_BATCH) batches.push(items.slice(i, i + WORD_BATCH));
   let done = 0, answered = 0;
   onWords(0, items.length);
   const readBatch = async (batch) => {
-    const partsFor = async (list) => {
-    const parts = [...known, { text: forMixed(`Below are ${list.length} images. Each shows ONE handwritten Hebrew word (sometimes with a punctuation mark, sometimes two words), cut out of a page; they are in random order and do not form a text. For each image, write exactly the letters drawn in it, letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation. Ignore cut-off strokes at the image's edges that belong to neighbouring words or lines. There is no sentence to help you: never guess a word from meaning. Copy every punctuation mark in the image too: . , : ; ? ! ( ) [ ] quotation marks, ״ ׳ ־ – /, attached to the word as written. If you can't make out a letter, write □ in its place (a □ is always better than a guess); if a letter is merely uncertain, write your best reading and set "sure" to false. Answer with one entry per numbered image, using the number written just before it ("Image 1:", "Image 2:" …); any example lines shown earlier are not numbered images and get no entry.` + optionsRule(), ["ONE handwritten Hebrew word", "ONE handwritten word, Hebrew or English"], ["letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation.", "letter by letter in the word's own script, never translated or transliterated: a Hebrew word right to left, with its final letters (ך ם ן ף ץ) and gershayim/geresh (״ ׳); an English word left to right, with its capital letters as written; and its punctuation."]) }];
-    for (const [k, it] of list.entries()) {
+    const parts = [...known, { text: forMixed(`Below are ${batch.length} images. Each shows ONE handwritten Hebrew word (sometimes with a punctuation mark, sometimes two words), cut out of a page; they are in random order and do not form a text. For each image, write exactly the letters drawn in it, letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation. Ignore cut-off strokes at the image's edges that belong to neighbouring words or lines. There is no sentence to help you: never guess a word from meaning. Copy every punctuation mark in the image too: . , : ; ? ! ( ) [ ] quotation marks, ״ ׳ ־ – /, attached to the word as written. If you can't make out a letter, write □ in its place (a □ is always better than a guess); if a letter is merely uncertain, write your best reading and set "sure" to false. Answer with one entry per numbered image, using the number written just before it ("Image 1:", "Image 2:" …); any example lines shown earlier are not numbered images and get no entry.`, ["ONE handwritten Hebrew word", "ONE handwritten word, Hebrew or English"], ["letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation.", "letter by letter in the word's own script, never translated or transliterated: a Hebrew word right to left, with its final letters (ך ם ן ף ץ) and gershayim/geresh (״ ׳); an English word left to right, with its capital letters as written; and its punctuation."]) }];
+    for (const [k, it] of batch.entries()) {
       const crop = cropLine(bitmap, it.box, 240);
-      parts.push({ text: `Image ${k + 1}:` }, picture(await blobBase64(await canvasBlob(crop, 0.92)), "word"));
+      parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(crop, 0.92)) } });
     }
-    return parts;
-    };
-    // Once more if the answer left words out (a failed request was already retried inside askJson):
-    // only the words left out are sent again, in the same way, not the whole batch.
-    let ask = batch;
+    // Once more if the answer left words out (a failed request was already retried inside askJson).
     for (let attempt = 0; attempt < 2; attempt++) try {
-      const res = await askJson(await partsFor(ask), WORD_SCHEMA, WORD_THINKING, low, pageId);
+      const res = await askJson(parts, WORD_SCHEMA, WORD_THINKING, low);
       answered++;
       for (const r of res.words || []) {
-        const it = ask[Number(r.image) - 1];
+        const it = batch[Number(r.image) - 1];
         if (!it || typeof r.text !== "string") continue; // missing: that line is read whole instead
-        const opts = cleanOptions(r.options);
-        if (opts.length) options[it.line][it.pos] = opts;
         if (!r.text.trim()) {
           // Empty: in Hebrew a line with a word missing is read whole instead; in a line with
           // English (matched by place) it is a picture of a mark or a speck, and the rest is still checked.
@@ -1115,7 +935,6 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
         sure[it.line][it.pos] = r.sure !== false;
       }
       if (batch.every((it) => texts[it.line][it.pos] !== null)) break;
-      ask = batch.filter((it) => texts[it.line][it.pos] === null);
     } catch (e) {
       console.warn("Word-by-word step failed for some words:", e);
       break;
@@ -1130,7 +949,7 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
   }));
   // Not one answer: Gemini is failing right now, so step 2 is skipped (the page reading is kept).
   if (batches.length && !answered) throw new Error("the word-by-word step got no answers");
-  const result = lines.map((_, i) => {
+  return lines.map((_, i) => {
     if (!texts[i] || texts[i].some((t) => t === null)) return null; // a word is missing: don't trust this line's split
     const boxes = items.filter((it) => it.line === i).sort((a, b) => a.pos - b.pos).map((it) => it.box);
     // A picture may hold two words; each of its words counts as unsure.
@@ -1139,9 +958,6 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
     if (MIXED && hasLatin(lines[i].text)) return { pics: texts[i], text: texts[i].join(" "), unsure, segs }; // right to left, as on the page
     return { text: joinWords(texts[i]), unsure, segs };
   });
-  result.options = options; // per line, the choices for each word picture (in the pictures' order), or null
-  result.pictures = lines.map((_, i) => (perLine[i] ? items.filter((it) => it.line === i).sort((a, b) => a.pos - b.pos).map((it) => it.box) : null));
-  return result;
 }
 
 /**
@@ -1547,7 +1363,7 @@ function addLexiconFlags(l) {
   return l;
 }
 
-async function checkAgainstLexicon(bitmap, lines, segsPerLine, pageId = null) {
+async function checkAgainstLexicon(bitmap, lines, segsPerLine) {
   await loadLexicon();
   if (!lexicon.size) return lines;
   const asks = [];
@@ -1570,10 +1386,10 @@ async function checkAgainstLexicon(bitmap, lines, segsPerLine, pageId = null) {
     const parts = [{ text: forMixed(`Each image below shows one handwritten Hebrew word, with a few candidate spellings. For each image, look only at the letters drawn and answer with the candidate whose letters match the handwriting EXACTLY, letter for letter. If none matches exactly (for example the writer spelled it differently), answer "none". Do not pick a candidate because it is a more common or more correct word.`, ["one handwritten Hebrew word", "one handwritten word (Hebrew or English)"]) }];
     for (const [k, a] of batch.entries()) {
       parts.push({ text: `Image ${k + 1}, candidates: ${a.candidates.map((c) => `«${c}»`).join(", ")}` });
-      parts.push(picture(await blobBase64(await canvasBlob(cropLine(bitmap, a.box, 240), 0.92)), "word"));
+      parts.push({ inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, a.box, 240), 0.92)) } });
     }
     try {
-      const res = await askJson(parts, PICK_SCHEMA, WORD_THINKING, false, pageId);
+      const res = await askJson(parts, PICK_SCHEMA, WORD_THINKING);
       for (const r of res.answers || []) {
         const a = batch[Number(r.image) - 1];
         const choice = String(r.choice || "").replace(/[«»]/g, "").trim();
@@ -1595,7 +1411,7 @@ async function checkAgainstLexicon(bitmap, lines, segsPerLine, pageId = null) {
  * "improve") the sentence. Returns the literal text per line (null where a
  * line could not be read).
  */
-async function readLinesExactly(bitmap, lines, known, { group = EXACT_BATCH, thinking = THINKING, onLines = () => {}, extra = "", pageId = null } = {}) {
+async function readLinesExactly(bitmap, lines, known, { group = EXACT_BATCH, thinking = THINKING, onLines = () => {}, extra = "" } = {}) {
   const order = lines.map((_, i) => i);
   for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
   const out = new Array(lines.length).fill(null);
@@ -1611,10 +1427,10 @@ async function readLinesExactly(bitmap, lines, known, { group = EXACT_BATCH, thi
       const h = box.bottom - box.top;
       const loose = { ...box, top: Math.max(0, box.top - h * 0.15), bottom: Math.min(1000, box.bottom + h * 0.15) };
       const crop = cropLine(bitmap, loose, 320);
-      parts.push({ text: `Image ${k + 1}:` }, picture(await blobBase64(await canvasBlob(crop, 0.92)), "line"));
+      parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(crop, 0.92)) } });
     }
     try {
-      const res = await askJson(parts, EXACT_SCHEMA, thinking, false, pageId);
+      const res = await askJson(parts, EXACT_SCHEMA, thinking);
       for (const idx of batch) out.answered.add(idx);
       for (const r of res.lines || []) {
         const idx = batch[Number(r.image) - 1];
@@ -1701,12 +1517,12 @@ async function readPage(doc, page, onStep) {
   const known = await learnedParts(writer, page.id, readMode() === "careful" ? EXAMPLES : WORD_EXAMPLES);
   onStep(1);
   let boxes = null;
-  try { boxes = findLinesInWriting(bitmap); } catch (e) { console.warn("Couldn't find the lines here:", e); }
+  try { boxes = findLines(bitmap); } catch (e) { console.warn("Couldn't find the lines here:", e); }
   let lines = null;
   if (boxes?.length) {
     onStep(1, boxes.map((b) => ({ ...b, text: "", unclear: [] })));
     const read = await readLinesExactly(bitmap, boxes, known, {
-      group: LINE_GROUP, thinking: lineThinking(), pageId: page.id,
+      group: LINE_GROUP, thinking: lineThinking(),
       onLines: (out) => onStep(1, boxes.map((b, i) => ({ ...b, text: MIXED ? hebMarksIn(noForeign(out[i]?.text ?? "")) : out[i]?.text ?? "", unclear: out[i]?.unclear || [], done: !!out[i], ...(out[i]?.dir ? { dir: out[i].dir } : {}) }))),
     }).catch((e) => {
       if (/key isn't accepted/.test(e.message)) throw e; // reading the whole page wouldn't help
@@ -1716,14 +1532,14 @@ async function readPage(doc, page, onStep) {
     // Lines whose group failed are tried once more, on their own.
     const missing = read ? read.map((r, i) => (r ? null : i)).filter((i) => i !== null) : [];
     if (missing.length) {
-      const again = await readLinesExactly(bitmap, missing.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), pageId: page.id }).catch(() => []);
+      const again = await readLinesExactly(bitmap, missing.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking() }).catch(() => []);
       // A line still without an entry although Gemini answered for it has nothing readable on it.
       missing.forEach((i, k) => { if (again[k]) read[i] = again[k]; else if (again.answered?.has(k)) read[i] = { text: "", unclear: [] }; });
     }
     // Hebrew + English: a line with letters of another alphabet is read once more on its own.
     const foreign = MIXED && read ? read.map((r, i) => (r && hasForeign(r.text) ? i : null)).filter((i) => i !== null) : [];
     if (foreign.length) {
-      const again = await readLinesExactly(bitmap, foreign.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), extra: FOREIGN_REMINDER, pageId: page.id }).catch(() => []);
+      const again = await readLinesExactly(bitmap, foreign.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), extra: FOREIGN_REMINDER }).catch(() => []);
       foreign.forEach((i, k) => { if (again[k] && !hasForeign(again[k].text)) read[i] = again[k]; });
     }
     if (read && read.every(Boolean)) {
@@ -1731,18 +1547,17 @@ async function readPage(doc, page, onStep) {
       if (MIXED) for (const r of read) { r.text = hebMarksIn(noForeign(r.text)); r.unclear = r.unclear.map((w) => hebMarksIn(noForeign(w))); }
       lines = boxes.map((b, i) => ({ ...b, text: read[i].text, unclear: read[i].unclear.flatMap((w) => w.split(/\s+/)), ...(read[i].text ? {} : { empty: true }), ...(read[i].dir ? { dir: read[i].dir } : {}) }));
       for (const l of lines) for (const w of l.text.split(/\s+/)) if (w.includes("□") && !l.unclear.includes(w)) l.unclear.push(w);
-      dropRepeatedLines(bitmap, lines);
     }
     // Otherwise (some lines couldn't be read at all) Gemini reads the whole page instead.
   }
   if (!lines) {
     const small = await canvasBlob(toCanvas(bitmap, IMAGE_EDGE), 0.9);
     const pagePart = { inlineData: { mimeType: "image/jpeg", data: await blobBase64(small) }, mediaResolution: { level: "MEDIA_RESOLUTION_HIGH" } };
-    lines = cleanLines((await askJson([...known, pagePart, { text: "Transcribe all the handwriting on this page." }], LINE_SCHEMA, lineThinking(), false, page.id)).lines || []);
+    lines = cleanLines((await askJson([...known, pagePart, { text: "Transcribe all the handwriting on this page." }], LINE_SCHEMA, lineThinking())).lines || []);
   }
   try {
     lines = lines.map((l) => applyMemory(fixAbbreviations({ ...l, alts: l.alts || [] }), writer));
-    lines = await checkAgainstLexicon(bitmap, lines, null, page.id);
+    lines = await checkAgainstLexicon(bitmap, lines, null);
   } catch (e) {
     console.error("Word-list check failed:", e);
   }
@@ -1787,7 +1602,7 @@ async function checkWordsOnce(docId, pageId, readId) {
   try {
     byWord = await readWordsExactly(bitmap, lines, known, (done, total) => {
       if (done < total) writes = writes.then(() => (finished ? null : updateSameRead(docId, pageId, readId, { checking: { done, total } }))).catch(() => {});
-    }, true, pageId);
+    }, true);
   } catch (e) {
     console.warn("The word check couldn't run:", e);
     finished = true; await writes;
@@ -1795,7 +1610,6 @@ async function checkWordsOnce(docId, pageId, readId) {
   }
   finished = true;
   await writes; // no progress may land after the result
-  if (byWord.options) checkOptions.set(pageId, { readId, byLine: new Map(lines.map((l, i) => [lineBoxKey(l), { boxes: byWord.pictures[i], options: byWord.options[i] }]).filter(([, e]) => e.boxes && e.options)) });
   // Wherever the two readings differ the word is highlighted, with the other reading one click away.
   // The word-by-word reading replaces a word only when it found a real word (in the word list):
   // when the line reading isn't one, or both are real words that differ (a word made up from the
@@ -1839,48 +1653,12 @@ async function checkWordsOnce(docId, pageId, readId) {
     for (const w of words) if (w.includes("□")) flagged.add(w);
     return { text: words.join(" "), flagged, alts };
   };
-  // The check changes a line only when it keeps most of it (CHECK_KEEP of its words). Where it would
-  // change more, the line was almost always cut into the wrong pieces, and on real handwriting its
-  // changes there broke more correct words than they fixed (on the ivrit.ai benchmark: 162 broken,
-  // 92 fixed; where it kept 80% or more: 18 broken, 90 fixed). There the line stays as read, and
-  // every word where the two readings differ is highlighted, with the check's reading among its choices.
-  const onlySuggest = (line, e, merged) => {
-    const rd = line.ai.split(/\s+/).filter(Boolean), out = merged.text.split(/\s+/).filter(Boolean);
-    if (!rd.length) return merged;
-    // Words kept. In a line with English the check also puts words back in the order they stand on the
-    // page and moves marks with them: there only the words themselves count, not their order or marks.
-    const bare = (w) => w.replace(/[^\u05d0-\u05eaA-Za-z0-9□]/g, "");
-    let kept;
-    if (e.pics) { const left = new Map(); for (const w of out.map(bare)) left.set(w, (left.get(w) || 0) + 1); kept = rd.map(bare).filter((w) => left.get(w) > 0 && left.set(w, left.get(w) - 1)).length; }
-    else kept = alignWords(out, rd).filter((x) => x.same).reduce((n, x) => n + x.b.length, 0);
-    // (Trusting it also where the line seemed cut right, about one picture per word and most read as
-    // real words, was tried: on the benchmark those lines got 21 words broken and none fixed.)
-    if (kept >= rd.length * CHECK_KEEP) return merged;
-    const flagged = new Set(), alts = [];
-    if (e.pics) { // a line with English, its pictures in their order on the page: only highlighted
-      const has = new Set(out);
-      for (const w of rd) if (!has.has(w) || w.includes("□")) flagged.add(w);
-      return { text: line.ai, flagged, alts };
-    }
-    const lit = e.text.split(/\s+/).filter(Boolean);
-    for (const part of alignWords(lit, rd)) {
-      if (part.same || !part.b.length) continue;
-      part.b.forEach((w) => flagged.add(w));
-      const litPhrase = part.a.join(" ");
-      // (loose: read from a line cut into the wrong pieces, so offered after Gemini's readings of the word itself)
-      if (part.a.length === part.b.length) part.b.forEach((w, k) => { if (part.a[k] !== w) alts.push({ word: w, alt: part.a[k], check: true, loose: true }); });
-      else if (part.b.length <= 2 && part.a.length && part.a.length <= 2) alts.push({ word: part.b.join(" "), alt: litPhrase, check: true, loose: true });
-    }
-    for (const w of rd) if (w.includes("□")) flagged.add(w);
-    return { text: line.ai, flagged, alts };
-  };
   // Results are matched to lines by box and first reading, not by number (lines may have been added or removed).
   const keyOf = (l) => `${l.top},${l.bottom},${l.left},${l.right}|${l.ai}`;
   const results = new Map();
   lines.forEach((line, i) => {
     if (!byWord[i]?.text) return;
-    const merged = byWord[i].pics ? mergeByPlace(line, byWord[i], lineDirOn(lines, line), real) : mergeFor(line, byWord[i]);
-    results.set(keyOf(line), merged && onlySuggest(line, byWord[i], merged));
+    results.set(keyOf(line), byWord[i].pics ? mergeByPlace(line, byWord[i], lineDirOn(lines, line), real) : mergeFor(line, byWord[i]));
   });
   const apply = (l, r) => {
     if (!r || l.text !== l.ai) return false; // edited by the person: leave it
@@ -2051,28 +1829,19 @@ async function runJob({ docId, pageId }) {
   if (!page) return;
   try {
     const readId = uid(), started = Date.now();
-    pageCost.delete(pageId); // a new reading: counted from zero
-    await updatePage(docId, pageId, { status: "working", step: 0, draft: null, words: null, checking: null, error: null, readId, readSeconds: null, wordChecked: false });
+    await updatePage(docId, pageId, { status: "working", step: 0, draft: null, words: null, checking: null, error: null, readId, readSeconds: null });
     const lines = await readPage(doc, page, (step, draft) => updatePage(docId, pageId, { step, ...(draft ? { draft } : {}) }));
-    const auto = autoWordCheck();
-    await updatePage(docId, pageId, { status: "done", lines, draft: null, step: 0, checking: auto ? { done: 0, total: 0 } : null, wordChecked: auto, readSeconds: Math.round((Date.now() - started) / 1000) });
-    // The page is ready to edit. The word check, if it runs on every page, adds its highlights in the
-    // background; otherwise a word's choices are read when it is clicked.
-    if (auto) runWordCheck(docId, pageId, readId);
-    else window.__autoOptionsDone = (window.__autoOptionsDone || 0) + 1; // (for the tests: nothing more runs after the reading)
+    await updatePage(docId, pageId, { status: "done", lines, draft: null, step: 0, checking: { done: 0, total: 0 }, readSeconds: Math.round((Date.now() - started) / 1000) });
+    // The page is ready to edit; the word check adds its highlights in the background.
+    checkWords(docId, pageId, readId)
+      .catch((e) => { console.warn("Word check failed:", e); return true; })
+      .then((current) => current !== false && autoWordOptions() && fetchWordOptions(docId, pageId, { onlyFlagged: true }))
+      .finally(() => { window.__autoOptionsDone = (window.__autoOptionsDone || 0) + 1; }) // (for the tests: the background steps of a reading are over)
+      .catch((e) => console.warn("Word options failed:", e));
   } catch (e) {
     console.error(e);
     await updatePage(docId, pageId, { status: "error", draft: null, checking: null, error: e.message || String(e) });
   }
-}
-
-/** The word check of a page, then the choices of the words it highlighted (in the background). */
-function runWordCheck(docId, pageId, readId) {
-  return checkWords(docId, pageId, readId)
-    .catch((e) => { console.warn("Word check failed:", e); return true; })
-    .then((current) => current !== false && autoWordOptions() && fetchWordOptions(docId, pageId, { onlyFlagged: true }))
-    .finally(() => { window.__autoOptionsDone = (window.__autoOptionsDone || 0) + 1; }) // (for the tests: the background steps of a reading are over)
-    .catch((e) => console.warn("Word options failed:", e));
 }
 
 // ---------- Learning from corrections ----------
@@ -2310,7 +2079,7 @@ function fillLabel(st, page) {
   if (page.status === "done") {
     const n = page.lines.filter((l) => l.unclear.length || (l.empty && !l.text)).length;
     const c = page.checking;
-    st.innerHTML = esc(`${page.lines.length} lines${page.readSeconds != null ? ` · read in ${page.readSeconds} s` : ""}${n ? ` · ${n} to check` : ""}${costLabel(page.id)}`)
+    st.innerHTML = esc(`${page.lines.length} lines${page.readSeconds != null ? ` · read in ${page.readSeconds} s` : ""}${n ? ` · ${n} to check` : ""}`)
       + (c ? ` · <span class="spinner"></span>checking every word${c.total ? ` (${c.done} of ${c.total})` : ""}…` : "")
       + (page.optionsProgress ? ` · <span class="spinner"></span>getting word options (${page.optionsProgress.done} of ${page.optionsProgress.total})…` : "");
   }
@@ -2389,18 +2158,6 @@ async function renderPage(page) {
     go.title = "Go through the highlighted words one by one: Enter if the word is right (or type the right word, then Enter), Tab to skip, Esc to stop";
     go.onclick = () => { const first = document.getElementById("page-" + page.id)?.querySelector(".row:not(.draft-row)"); if (first) reviewFrom(first, 0); };
     head.append(go);
-  }
-  if (page.status === "done" && !page.optionsProgress && !page.checking && !page.wordChecked && page.lines.length) {
-    // The word check on this page only, when the person wants it (it is most of a page's price).
-    const check = document.createElement("button"); check.className = "secondary check-every"; check.textContent = "Check every word";
-    check.title = "Gemini reads every word of this page again on its own, so a word made up from the sentence shows up (about three times the price of reading the page)";
-    check.onclick = async () => {
-      check.disabled = true;
-      await flushSave();
-      await updatePage(state.doc.id, page.id, { checking: { done: 0, total: 0 }, wordChecked: true });
-      runWordCheck(state.doc.id, page.id, page.readId);
-    };
-    head.append(check);
   }
   if (page.status === "done" && !page.optionsProgress && !page.checking) {
     const more = document.createElement("button"); more.className = "secondary"; more.textContent = "More word options";
@@ -2553,26 +2310,6 @@ function lineRow(page, line, img) {
     }
     line.text = ed.textContent.replace(/\n/g, " "); typed = true; scheduleSave(page);
   };
-  // While the line is edited, the word the cursor is in is outlined in the picture (as you type,
-  // move with the arrow keys or click), so you always see which handwritten word you are on.
-  const markCaret = () => {
-    const box = row.querySelector(".word-box");
-    if (!box || document.activeElement !== ed) return;
-    const at = caretToken(ed), tok = (box._tok = (box._tok || 0) + 1);
-    if (!at) { box.hidden = true; return; }
-    const text = ed.textContent.replace(/\n/g, " "), count = text.split(/\s+/).filter(Boolean).length;
-    wordSpot(page, line, at.index, count, text).then((spot) => {
-      if (box._tok !== tok || !box.isConnected || document.activeElement !== ed) return;
-      if (!spot) { box.hidden = true; return; }
-      box.style.right = `${(1 - spot.right) * 100}%`; box.style.width = `${(spot.right - spot.left) * 100}%`; box.hidden = false;
-    }).catch(() => {});
-  };
-  // After the other handlers of the same key or click (closing the word menu hides the outline).
-  for (const ev of ["input", "keyup", "mouseup", "focus"]) ed.addEventListener(ev, () => setTimeout(markCaret, 0));
-  ed.addEventListener("blur", () => {
-    const box = row.querySelector(".word-box");
-    if (box && !document.querySelector(".popover")) { box._tok = (box._tok || 0) + 1; box.hidden = true; }
-  });
   ed.onkeydown = (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault(); // one box per handwritten line: Enter goes to the next line
@@ -2604,8 +2341,7 @@ function lineRow(page, line, img) {
   if (line.empty && !line.text) {
     const note = document.createElement("div"); note.className = "choices"; note.dir = "ltr";
     note.append("Nothing was read on this line. If there is writing in the picture, type it above.");
-    const rm = document.createElement("button"); rm.type = "button"; rm.className = "secondary"; rm.textContent = "Remove line";
-    rm.onclick = () => { page.lines = page.lines.filter((x) => x !== line); scheduleSave(page); renderPage(page); };
+    const rm = button("Remove line", "secondary", () => { page.lines = page.lines.filter((x) => x !== line); scheduleSave(page); renderPage(page); });
     note.append(rm); row.append(note);
   }
   const words = doubtful();
@@ -2662,156 +2398,22 @@ function pageBitmap(page) {
 async function wordSpot(page, line, index, count, text) {
   if (line.top == null) return null;
   const bitmap = await pageBitmap(page);
-  const box = wordBox(bitmap, page.lines, line, text, index);
-  if (!box) return null;
+  let boxes = null;
+  try { boxes = segmentWords(bitmap, line); } catch {}
+  if (!boxes?.length) return null;
   // The picture shown is cropLine(bitmap, line): the same margins as there.
   const W = bitmap.width, H = bitmap.height, h = ((line.bottom - line.top) / 1000) * H;
   const x0 = Math.max(0, (line.left / 1000) * W - h * 0.05), x1 = Math.min(W, (line.right / 1000) * W + h * 0.05);
   const span = x1 - x0;
-  return { left: ((box.left / 1000) * W - x0) / span, right: ((box.right / 1000) * W - x0) / span, box };
-}
-/** Word number `index` of `text`, as the matching word of `reading` (the line as read): {text, index}. */
-function inReading(text, reading, index) {
-  const cur = text.split(/\s+/).filter(Boolean), orig = (reading || "").split(/\s+/).filter(Boolean);
-  if (!orig.length || cur.join(" ") === orig.join(" ")) return { text, index };
-  let i = 0, j = 0;
-  for (const part of alignWords(cur, orig)) {
-    if (index < i + part.a.length) {
-      if (!part.b.length) return { text: orig.join(" "), index: Math.min(j, orig.length - 1) }; // added: where it was put in
-      const k = Math.min(part.b.length - 1, Math.floor(((index - i) * part.b.length) / part.a.length));
-      return { text: orig.join(" "), index: j + k };
-    }
-    i += part.a.length; j += part.b.length;
-  }
-  return { text, index };
-}
-/**
- * Where word number `index` of `text` (a line's words, as typed) is in the page, as a 0–1000 box:
- * the outline shown while it is edited, and the picture its choices are read from (the same place).
- */
-function wordBox(bitmap, pageLines, line, text, index) {
-  let boxes = null;
-  try { boxes = segmentWords(bitmap, line); } catch {}
-  if (!boxes?.length) return null;
-  // The place of a word is found in the line as it was read from the handwriting: after the person
-  // deletes, adds or changes words, word number `index` of the text is no longer the same word of the
-  // handwriting. Each word of the text is matched to the reading's words; a changed word takes the
-  // place of the word it replaced, an added one the place where it was put in.
-  ({ text, index } = inReading(text, line.ai, index));
   let words = text.split(/\s+/).filter(Boolean), at = index;
   if (MIXED) {
     // The word pictures stand right to left on the page; English words in reading order don't.
-    const order = placeOrder(words, lineDirOn(pageLines, { ...line, text }));
+    const order = placeOrder(words, lineDirOn(page.lines, { ...line, text }));
     words = order.map((i) => words[i]); at = order.indexOf(index);
   }
-  // Groups of ink one for one with the words: the word's own group. Otherwise (groups joined by the
-  // paper's printed lines, words written close together, letters far apart) the word's place is
-  // estimated by how wide each word is written and each border moved to the nearest gap in the ink.
-  return boxes.length === words.length ? boxes[at] : spotByShare(bitmap, line, words, at) || matchWordToBoxes(boxes, words, at);
-}
-
-/**
- * Where word `index` of `words` (right to left) is in the line, without relying on the gaps found
- * between words: the line's ink is shared out by how wide each word is written, and each border
- * between two words is moved to the emptiest column of ink near it (the printed lines of the paper,
- * long thin strokes across, don't count as ink). Returns a box in page coordinates (0–1000), or null.
- */
-function spotByShare(bitmap, line, words, index) {
-  const W = bitmap.width, H = bitmap.height;
-  const x0 = (line.left / 1000) * W, x1 = (line.right / 1000) * W, y0 = (line.top / 1000) * H, y1 = (line.bottom / 1000) * H;
-  if (y1 - y0 < 8 || x1 - x0 < 8 || !words.length) return null;
-  const ch = 80, scale = ch / (y1 - y0), cw = Math.round((x1 - x0) * scale);
-  if (cw < 10 || cw > 8000) return null;
-  const c = document.createElement("canvas"); c.width = cw; c.height = ch;
-  const ctx = c.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(bitmap, x0, y0, x1 - x0, y1 - y0, 0, 0, cw, ch);
-  const px = ctx.getImageData(0, 0, cw, ch).data, gray = new Uint8Array(cw * ch);
-  for (let i = 0; i < cw * ch; i++) gray[i] = (px[i * 4] * 299 + px[i * 4 + 1] * 587 + px[i * 4 + 2] * 114) / 1000;
-  const sorted = Array.from(gray).sort((a, b) => a - b);
-  const dark = sorted[Math.floor(sorted.length * 0.01)], paper = sorted[Math.floor(sorted.length * 0.5)];
-  const thr = dark + (paper - dark) * 0.5; // only clearly dark ink (not the paper's lines or the other side showing through)
-  const ink = new Uint8Array(cw * ch);
-  for (let i = 0; i < cw * ch; i++) ink[i] = gray[i] < thr ? 1 : 0;
-  for (let y = 0; y < ch; y++) for (let x = 0; x < cw;) { // a long thin stroke across is a printed line
-    if (!ink[y * cw + x]) { x++; continue; }
-    const s = x; while (x < cw && ink[y * cw + x]) x++;
-    if (x - s > ch * 1.5) for (let k = s; k < x; k++) ink[y * cw + k] = 0;
-  }
-  const col = new Array(cw).fill(0);
-  for (let x = 0; x < cw; x++) for (let y = 0; y < ch; y++) col[x] += ink[y * cw + x];
-  // A printed line that slants isn't one long stroke in any row, so it is still there: but it is
-  // thin (a few pixels in a column), letters are not. Columns with no more than that are empty.
-  const thin = Math.max(3, Math.round(ch * 0.07));
-  let l = 0, r = cw - 1;
-  while (l < cw && col[l] <= thin) l++;
-  while (r > l && col[r] <= thin) r--;
-  if (r - l < 10) return null;
-  const ww = words.map(writtenWidth), tot = ww.reduce((a, b) => a + b, 0);
-  // The gaps in the ink (columns with almost none), with their widths: a space between words is
-  // usually wider than one between letters.
-  const gaps = [];
-  for (let x = l; x <= r;) {
-    if (col[x] > thin) { x++; continue; }
-    const s = x; while (x <= r && col[x] <= thin) x++;
-    gaps.push({ mid: (s + x - 1) / 2, width: x - s });
-  }
-  const borders = [r]; let acc = 0; // right to left
-  for (let k = 0; k < words.length - 1; k++) {
-    acc += ww[k];
-    const guess = r - (acc / tot) * (r - l), reach = ((r - l) / words.length) * 0.5;
-    const least = borders.at(-1) - (ww[k] / tot) * (r - l) * 0.4; // a word is never squeezed to almost nothing
-    // the widest gap near the guess (wider counts more, farther counts less); none: the guess
-    let best = Math.min(guess, least), score = -Infinity;
-    for (const g of gaps) {
-      const d = Math.abs(g.mid - guess);
-      if (d > reach || g.mid > least) continue;
-      const v = g.width * (1 - 0.6 * (d / reach));
-      if (v > score) { score = v; best = g.mid; }
-    }
-    borders.push(Math.min(borders.at(-1) - 1, Math.round(best)));
-  }
-  borders.push(l);
-  const right = borders[index], left = borders[index + 1];
-  const toPage = (v) => line.left + (v / scale / W) * 1000;
-  return { top: line.top, bottom: line.bottom, left: toPage(left), right: toPage(right) };
-}
-
-/**
- * How wide the writing on a line is, in page units (0–1000): its columns with clearly dark ink
- * (thin printed lines not counted). A line of words covers much of the page's width; a drawing, a
- * punch hole or a stray mark only a little, however dark.
- */
-function lineInk(bitmap, box) {
-  const W = bitmap.width, H = bitmap.height;
-  const x0 = (box.left / 1000) * W, x1 = (box.right / 1000) * W, y0 = (box.top / 1000) * H, y1 = (box.bottom / 1000) * H;
-  if (y1 - y0 < 4 || x1 - x0 < 4) return 0;
-  const ch = 40, cw = Math.max(1, Math.min(4000, Math.round(((x1 - x0) * ch) / (y1 - y0))));
-  const c = document.createElement("canvas"); c.width = cw; c.height = ch;
-  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(bitmap, x0, y0, x1 - x0, y1 - y0, 0, 0, cw, ch);
-  const px = g.getImageData(0, 0, cw, ch).data, gray = new Float32Array(cw * ch);
-  for (let i = 0; i < cw * ch; i++) gray[i] = px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114;
-  const sorted = Array.from(gray).sort((a, b) => a - b), paper = sorted[Math.floor(sorted.length * 0.5)];
-  let n = 0;
-  for (let x = 0; x < cw; x++) { let k = 0; for (let y = 0; y < ch; y++) if (gray[y * cw + x] < paper * 0.7) k++; if (k > 3) n++; }
-  return (n / cw) * (box.right - box.left);
-}
-/**
- * Two lines next to each other read as the same words: Gemini gave one line's reading for the picture
- * of another (it happens when a "line" holds no writing, such as a drawing at the top of a page).
- * Handwritten lines are hardly ever the same twice in a row, so the reading stays on the line whose
- * picture has the writing (much more ink), and the other is left empty (shown with Remove line).
- */
-function dropRepeatedLines(bitmap, lines) {
-  const key = (t) => t.replace(/[^\u05d0-\u05eaA-Za-z0-9]/g, "");
-  for (let i = 0; i + 1 < lines.length; i++) {
-    const a = lines[i], b = lines[i + 1];
-    if (!a.text || !b.text || key(a.text).length < 8 || key(a.text) !== key(b.text)) continue;
-    let ia = 0, ib = 0; try { ia = lineInk(bitmap, a); ib = lineInk(bitmap, b); } catch { continue; }
-    const empty = ia < ib * 0.5 ? a : ib < ia * 0.5 ? b : null;
-    if (!empty) continue; // both have writing: perhaps really written twice
-    console.warn("The same reading for two lines; kept on the one with the writing:", empty.text);
-    empty.text = ""; empty.unclear = []; empty.empty = true;
-  }
+  const box = matchWordToBoxes(boxes, words, at);
+  if (!box) return null;
+  return { left: ((box.left / 1000) * W - x0) / span, right: ((box.right / 1000) * W - x0) / span, box };
 }
 
 /** How wide a written word is, roughly, in letters (marks and narrow letters count less). */
@@ -2849,12 +2451,10 @@ function matchWordToBoxes(boxes, words, index) {
     }
   }
   if (cost[n][m] === INF) {
-    // Can't be matched within limits (the line's ink in far fewer groups than words, as on lined
-    // paper): the word's own share of the ink, by how wide it is written, right to left. (It used to
-    // be the nearest whole group, often the whole line.)
-    const s = ww.slice(0, index).reduce((a, b) => a + b, 0) / wTot, e = s + ww[index] / wTot;
-    const xr = boxes[0].right, xl = boxes.at(-1).left;
-    return { ...boxes[0], right: xr - s * (xr - xl), left: xr - e * (xr - xl) };
+    // Can't be matched within limits: by position along the line.
+    const before = ww.slice(0, index).reduce((a, b) => a + b, 0) + ww[index] / 2;
+    const xr = boxes[0].right, xl = boxes.at(-1).left, at = xr - (before / wTot) * (xr - xl);
+    return boxes.reduce((best, b) => (Math.abs((b.left + b.right) / 2 - at) < Math.abs((best.left + best.right) / 2 - at) ? b : best));
   }
   for (let i = n, j = m; i > 0 || j > 0;) {
     const [pi, pj] = from[i][j];
@@ -2962,8 +2562,8 @@ async function optionsForWord(page, line, index, count, text) {
   const bitmap = await pageBitmap(page);
   const writer = state.doc?.writerId ? await getOne("writers", state.doc.writerId) : null;
   const known = await learnedParts(writer, page.id, WORD_EXAMPLES);
-  const parts = [...known, { text: optionsPrompt(1) }, { text: "Image 1:" }, picture(await blobBase64(await canvasBlob(cropLine(bitmap, spot.box, 240), 0.92)), "word")];
-  const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, false, page.id);
+  const parts = [...known, { text: optionsPrompt(1) }, { text: "Image 1:" }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, spot.box, 240), 0.92)) } }];
+  const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING);
   const r = (res.words || []).find((x) => Number(x.image) === 1) || (res.words || [])[0];
   return Array.isArray(r?.options) ? r.options.filter((o) => typeof o === "string" && o.trim() && !(MIXED && hasForeign(o))).map(hebMarksIn).map((o) => o.trim().replace(/\s+/g, " ")).slice(0, 5) : [];
 }
@@ -2984,37 +2584,24 @@ async function fetchWordOptionsOnce(docId, pageId, { onlyFlagged = false } = {})
   const writer = doc.writerId ? await getOne("writers", doc.writerId) : null;
   const known = await learnedParts(writer, page.id, WORD_EXAMPLES);
   const keyOf = (l) => `${l.top},${l.bottom},${l.left},${l.right}|${l.text}`;
-  const fromCheck = checkOptions.get(pageId), pre = fromCheck?.readId === page.readId ? fromCheck.byLine : null;
-  // Each word's choices are read from the picture of that word: where it stands in the line, found
-  // the same way as its outline while it is edited (so the choices are always of the word outlined).
-  // The choices that came with the word check are used only where it cut the line into one picture
-  // per word (then its pictures are the words); elsewhere its pictures may hold half a word, or two,
-  // and their readings have nothing to do with the word.
-  const items = [], optionsByLine = new Map();
-  page.lines.forEach((l) => {
-    if (l.top == null || !l.text) return;
-    const tokens = l.text.split(/\s+/).filter(Boolean);
-    const flagged = new Set((l.unclear || []).filter((u) => tokens.includes(u)));
-    const given = pre?.get(lineBoxKey(l));
-    let givenFor = null;
-    if (given?.options && given.boxes?.length === tokens.length) {
-      const order = MIXED ? placeOrder(tokens, lineDirOn(page.lines, l)) : tokens.map((_, k) => k); // picture k shows word order[k]
-      givenFor = new Array(tokens.length); order.forEach((ti, k) => { givenFor[ti] = given.options[k]; });
-    }
-    const map = {};
-    tokens.forEach((t, k) => {
-      if (map[t]) return; // the same word earlier in the line
-      if (givenFor?.[k]?.length) { map[t] = givenFor[k]; return; }
+  const items = [], perLine = page.lines.map((l, i) => {
+    if (l.top == null) return null;
+    let words = null; try { words = segmentWords(bitmap, l); } catch {}
+    if (!words) return null;
+    let send = words.map(() => true);
+    if (onlyFlagged) {
       // Prepared ahead only for the highlighted words (the ones to check); any other word gets its
-      // choices when it is clicked ("More word options": every word).
-      if (onlyFlagged && !flagged.has(t)) return;
-      let box = null; try { box = wordBox(bitmap, page.lines, l, l.text, k); } catch {}
-      if (box) items.push({ map, word: t, box });
-    });
-    optionsByLine.set(keyOf(l), map);
+      // choices when it is clicked. Where pictures and words don't match one for one, the whole line.
+      const flagged = new Set((l.unclear || []).filter((u) => l.text.split(/\s+/).includes(u)));
+      if (!flagged.size) return words.map(() => null);
+      let tokens = l.text.split(/\s+/).filter(Boolean);
+      if (MIXED) tokens = placeOrder(tokens, lineDirOn(page.lines, l)).map((k) => tokens[k]);
+      if (tokens.length === words.length) send = tokens.map((t) => flagged.has(t));
+    }
+    words.forEach((box, pos) => { if (send[pos]) items.push({ line: i, pos, box }); });
+    return words.map(() => null);
   });
-  const givenAny = [...optionsByLine.values()].some((m) => Object.keys(m).length);
-  if (onlyFlagged && !items.length && !givenAny) return true; // nothing highlighted: nothing to prepare (and nothing was shown)
+  if (onlyFlagged && !items.length) return true; // nothing highlighted: nothing to prepare (and nothing was shown)
   const total = items.length;
   let done = 0, finished = false, writes = Promise.resolve();
   // Progress is written one after another, and never after the end (it would leave "getting…" showing).
@@ -3026,17 +2613,35 @@ async function fetchWordOptionsOnce(docId, pageId, { onlyFlagged = false } = {})
     const parts = [...known, { text: optionsPrompt(batch.length) }];
     try {
       for (const [k, it] of batch.entries()) {
-        parts.push({ text: `Image ${k + 1}:` }, picture(await blobBase64(await canvasBlob(cropLine(bitmap, it.box, 240), 0.92)), "word"));
+        parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, it.box, 240), 0.92)) } });
       }
-      const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, true, pageId);
+      const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, true);
       for (const r of res.words || []) {
         const it = batch[Number(r.image) - 1];
-        const opts = cleanOptions(r.options);
-        if (it && opts.length) it.map[it.word] = opts;
+        if (it && Array.isArray(r.options)) perLine[it.line][it.pos] = r.options.filter((o) => typeof o === "string" && o.trim() && !(MIXED && hasForeign(o))).map(hebMarksIn).map((o) => o.trim().replace(/\s+/g, " ")).slice(0, 5);
       }
     } catch (e) { console.warn("Word options failed for some words:", e); }
     done += batch.length; progress();
   }));
+  // Match the pictures' options to the words of the text (they line up word for word where both agree).
+  const optionsByLine = new Map();
+  page.lines.forEach((l, i) => {
+    const segs = perLine[i];
+    if (!segs) return;
+    let tokens = l.text.split(/\s+/).filter(Boolean);
+    if (MIXED) tokens = placeOrder(tokens, lineDirOn(page.lines, l)).map((i) => tokens[i]); // in the pictures' order (right to left on the page)
+    const map = {};
+    const first = segs.map((o) => o?.[0] || "");
+    if (segs.length === tokens.length) tokens.forEach((t, k) => { if (segs[k]?.length) map[t] = segs[k]; });
+    else {
+      let ai = 0;
+      for (const part of alignWords(first, tokens)) {
+        if (part.a.length === part.b.length) part.b.forEach((t, k) => { const o = segs[ai + k]; if (o?.length) map[t] = o; });
+        ai += part.a.length;
+      }
+    }
+    optionsByLine.set(keyOf(l), map);
+  });
   const apply = (l) => { const m = optionsByLine.get(keyOf(l)); if (m) l.options = { ...(l.options || {}), ...m }; };
   finished = true;
   await writes;
@@ -3066,37 +2671,26 @@ function preferredWords(except) {
   const out = new Set(preferCache.set); out.delete(except);
   return out;
 }
-/**
- * Up to 5 other readings for one word: how the person corrected it before, the check's reading,
- * abbreviations, Gemini's readings of the word's own picture. Real words spelled like the word on
- * screen (look-alike letters) only when Gemini has no reading of the picture and isn't reading it
- * (`waiting`): they are variations of what is typed, not readings of what is written.
- */
-function optionsFor(line, word, { waiting = false } = {}) {
+/** Up to 5 other readings for one word: the check's reading, abbreviations, Gemini's options, real words one letter away. */
+function optionsFor(line, word) {
   const out = [];
   const mem = writerMemory(state.writer), wp = wordParts(word) || (MIXED ? englishParts(word) : null);
   const remembered = fixOf(mem, word) || (wp && fixOf(mem, wp.core) ? { to: wp.pre + fixOf(mem, wp.core).to + wp.post } : null);
   const add = (w, why) => { if (w !== undefined && w !== word && !out.some((o) => o.text === w) && out.length < 5) out.push({ text: w, why }); };
   if (remembered) add(remembered.to, "how you corrected this before");
   const rank = (a) => (a.memory ? -1 : a.check ? 0 : a.abbrev ? 1 : a.picked ? 2 : 3);
-  for (const a of [...(line.alts || [])].sort((x, y) => rank(x) - rank(y))) if (a.word === word && !a.loose && (a.check || a.abbrev || a.memory)) add(a.alt, a.memory ? "how you corrected this before" : a.check ? "the word-by-word reading" : "abbreviation");
+  for (const a of [...(line.alts || [])].sort((x, y) => rank(x) - rank(y))) if (a.word === word && (a.check || a.abbrev || a.memory)) add(a.alt, a.memory ? "how you corrected this before" : a.check ? "the word-by-word reading" : "abbreviation");
   // Gemini's readings of the word's picture first (real words before the rest), then the
   // check's reading and abbreviations, then real words with look-alike letters.
   const gem = line.options?.[word] || [];
   const real = (w) => !lexicon?.size || isKnownWord(w);
-  // one place kept for the check's reading of a wrongly cut line, after them
-  const loose = (line.alts || []).filter((a) => a.word === word && a.loose && a.alt && a.alt !== word && !out.some((o) => o.text === a.alt));
-  const addGem = (w, why) => { if (out.length < 5 - (loose.length && !gem.includes(loose[0].alt) ? 1 : 0)) add(w, why); };
   if (MIXED) {
     // Only real words (or Gemini's own first reading), never a word mixing the two alphabets.
     const mine = gem.filter((w) => !(hasHebrew(w) && hasLatin(w)));
-    for (const w of [...mine.filter(real), ...mine.slice(0, 1).filter((w) => !real(w))]) addGem(w, "how Gemini reads this word's handwriting");
-  } else for (const w of [...gem.filter(real), ...gem.filter((w) => !real(w))]) addGem(w, "how Gemini reads this word's handwriting");
-  // The check's reading where it cut the line into the wrong pieces: after Gemini's readings of the
-  // word's own picture (it is a reading of a piece of the line, often not this word).
-  for (const a of line.alts || []) if (a.word === word && a.loose) add(a.alt, "the word-by-word reading");
+    for (const w of [...mine.filter(real), ...mine.slice(0, 1).filter((w) => !real(w))]) add(w, "how Gemini reads this word's handwriting");
+  } else for (const w of [...gem.filter(real), ...gem.filter((w) => !real(w))]) add(w, "how Gemini reads this word's handwriting");
   // The writer's own words and the words of this document are preferred.
-  if (!gem.length && !waiting) for (const w of suggestVisual(word, 5, preferredWords(word))) add(w, "a real word with look-alike letters");
+  for (const w of suggestVisual(word, 5, preferredWords(word))) add(w, "a real word with look-alike letters");
   return out;
 }
 
@@ -3164,7 +2758,7 @@ async function openWordMenu(page, line, row, img, at, { review = false } = {}) {
   // The choices (and ✓), drawn again when Gemini's readings of the word arrive.
   const choices = document.createElement("span"); choices.className = "choices-box";
   const fill = (waiting) => {
-    const opts = optionsFor(line, word, { waiting });
+    const opts = optionsFor(line, word);
     choices.replaceChildren();
     for (const o of opts) {
       const b = document.createElement("button");
@@ -3180,7 +2774,7 @@ async function openWordMenu(page, line, row, img, at, { review = false } = {}) {
       keep.onclick = (e) => { e.stopPropagation(); settle(null); };
       choices.append(keep);
     }
-    if (waiting) { const w = document.createElement("span"); w.className = "waiting"; w.textContent = "reading the handwriting…"; w.title = "Gemini is reading this word's picture"; choices.append(w); }
+    if (waiting) { const w = document.createElement("span"); w.className = "waiting"; w.textContent = "…"; w.title = "Gemini is reading this word's picture"; choices.append(w); }
   };
   // No readings from Gemini for this word yet: asked now (one small request), shown when they come.
   const ask = !line.options?.[word] && !!getKey();
@@ -3487,7 +3081,6 @@ $("#settingsBtn").onclick = async () => {
     <p><b>Reading</b></p>
     <p><label><input type="radio" name="readMode" value="fast"> <b>Fast</b> (recommended): every line read at once with Gemini Flash; a page takes seconds.</label></p>
     <p><label><input type="radio" name="readMode" value="careful"> <b>Most careful</b>: the strongest Pro model, thinking deeply; slower and costs more, for very hard pages.</label></p>
-    <p><label><input type="checkbox" id="wordCheck"> Check every word of every page automatically: Gemini reads each word again on its own, so a word made up from the sentence shows up. About three times the price of reading a page (a dense page: about 40¢ instead of 5¢); without it, use "Check every word" on the pages that need it.</label></p>
     <p><label><input type="checkbox" id="autoOptions"> Prepare word choices ahead for the highlighted words: after a page is read, Gemini gives its 5 best readings of each highlighted word in the background (any other word gets them when you click it; "More word options" prepares them for every word)</label></p>
     <details><summary class="muted">Choose a specific model (advanced)</summary>
     <p><select id="modelPick" style="width:100%"><option>Loading the models your key can use…</option></select></p></details>
@@ -3499,7 +3092,6 @@ $("#settingsBtn").onclick = async () => {
   const current = chosenModel();
   wrap.querySelector(`input[name=readMode][value=${readMode()}]`).checked = true;
   wrap.querySelector("#autoOptions").checked = autoWordOptions();
-  wrap.querySelector("#wordCheck").checked = autoWordCheck();
   listModels().then((models) => {
     pick.innerHTML = "";
     pick.add(new Option("Automatic, by the choice above (recommended)", AUTO, false, current === AUTO));
@@ -3520,7 +3112,6 @@ $("#settingsBtn").onclick = async () => {
     if (k) setKey(k);
     setReadMode(wrap.querySelector("input[name=readMode]:checked")?.value || "fast");
     try { LS.setItem("auto_options", wrap.querySelector("#autoOptions").checked ? "on" : "off"); } catch {}
-    try { LS.setItem("word_check", wrap.querySelector("#wordCheck").checked ? "on" : "off"); } catch {}
     if (pick.value && !pick.value.startsWith("Loading")) { setModel(pick.value); autoModel = null; }
     wrap.remove();
     pickBestModel().then(() => notify(`Saved. Pages will be read ${readMode() === "careful" ? "carefully" : "fast"}, with ${getModel()}.`));
