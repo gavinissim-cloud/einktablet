@@ -525,6 +525,105 @@ function levelPage(src) {
 }
 
 /**
+ * Where the writing is in a photo, in pixels {x, y, w, h}, or null for the whole picture. A phone
+ * photo often shows the table or cloth around the page, and the page has empty space, its printed
+ * lines, a margin line and punch holes: lines found there are read by Gemini (paid, and junk text)
+ * and every line's picture takes in the edges. First the paper (the bright, smooth part, as one
+ * piece), then the writing on it: clearly dark ink, without long thin strokes (printed lines).
+ */
+function writingArea(src) {
+  const scale = Math.min(1, 500 / Math.max(src.width, src.height));
+  const W = Math.max(1, Math.round(src.width * scale)), H = Math.max(1, Math.round(src.height * scale));
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(src, 0, 0, W, H);
+  const px = g.getImageData(0, 0, W, H).data, gray = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) gray[i] = px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114;
+  // Paper: smooth (a table, cloth or wood has texture; light on a page changes only slowly) and not
+  // dark. Its texture is measured over a small patch, so that ink and printed lines on it, and a
+  // shadow across it, hardly count.
+  const tex = new Float32Array(W * H);
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; tex[i] = Math.abs(gray[i + 1] - gray[i - 1]) + Math.abs(gray[i + W] - gray[i - W]); }
+  const I = new Float64Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += tex[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row; } }
+  const R = 4, patch = (x, y) => { const a = Math.max(0, x - R), b = Math.max(0, y - R), c2 = Math.min(W, x + R + 1), d = Math.min(H, y + R + 1); return (I[d * (W + 1) + c2] - I[b * (W + 1) + c2] - I[d * (W + 1) + a] + I[b * (W + 1) + a]) / ((c2 - a) * (d - b)); };
+  const tones = Array.from(gray).sort((a, b) => a - b), light = tones[Math.floor(tones.length * 0.9)];
+  // Rough and smooth parts of a photo apart (Otsu's threshold on the patches' texture).
+  const tv = []; for (let y = 0; y < H; y += 3) for (let x = 0; x < W; x += 3) tv.push(Math.min(63, patch(x, y)) | 0);
+  const th = new Array(64).fill(0); for (const v of tv) th[v]++;
+  let ts = 0; for (let t = 0; t < 64; t++) ts += t * th[t];
+  let tsB = 0, twB = 0, tBest = 0, tThr = 8;
+  for (let t = 0; t < 64; t++) { twB += th[t]; if (!twB) continue; const wF = tv.length - twB; if (!wF) break; tsB += t * th[t]; const v = twB * wF * (tsB / twB - (ts - tsB) / wF) ** 2; if (v > tBest) { tBest = v; tThr = t; } }
+  const bright = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; bright[i] = patch(x, y) <= tThr && gray[i] > light * 0.6 ? 1 : 0; }
+  // The paper: the columns, then the rows (within those columns), that are mostly bright and smooth.
+  // Thin printed lines, ink and punch holes hardly change that; cloth, wood and shadow do.
+  // (averaged over a few rows or columns: on lined paper, rows of printed line and rows between
+  // them take turns being rough and smooth)
+  const avg = (a, k) => a.map((_, i) => { let s = 0, n = 0; for (let d = -k; d <= k; d++) if (a[i + d] !== undefined) { s += a[i + d]; n++; } return s / n; });
+  const longestRun = (frac, lim) => { let s = -1, bs = 0, be = -1; for (let k = 0; k <= frac.length; k++) { if (k < frac.length && frac[k] >= lim) { if (s < 0) s = k; } else if (s >= 0) { if (k - 1 - s > be - bs) { bs = s; be = k - 1; } s = -1; } } return be >= bs ? [bs, be] : null; };
+  const colF = new Array(W).fill(0);
+  for (let x = 0; x < W; x++) { let n = 0; for (let y = 0; y < H; y++) n += bright[y * W + x]; colF[x] = n / H; }
+  colF.splice(0, W, ...avg(colF, Math.round(W * 0.01)));
+  // (a column or row of table or cloth is smooth in under 15% of it; of paper in over 35%, even where
+  // it is written on, ink and printed lines being texture too. A page filling the picture: all of it)
+  const PAPER = 0.25, cr = longestRun(colF, PAPER);
+  if (!cr) return null;
+  const rowF = new Array(H).fill(0);
+  for (let y = 0; y < H; y++) { let n = 0; for (let x = cr[0]; x <= cr[1]; x++) n += bright[y * W + x]; rowF[y] = n / (cr[1] - cr[0] + 1); }
+  rowF.splice(0, H, ...avg(rowF, Math.round(H * 0.025)));
+  const rr = longestRun(rowF, PAPER);
+  if (!rr) return null;
+  const paper = { x0: cr[0], x1: cr[1], y0: rr[0], y1: rr[1] }, most = (cr[1] - cr[0] + 1) * (rr[1] - rr[0] + 1);
+  if (!paper || most < W * H * 0.15) return null; // no clear page: the whole picture, as before
+  const m = Math.round(Math.min(W, H) * 0.01); // a little in from the paper's edge (its shadow)
+  const px0 = paper.x0 + m, px1 = paper.x1 - m, py0 = paper.y0 + m, py1 = paper.y1 - m;
+  if (px1 - px0 < W * 0.2 || py1 - py0 < H * 0.2) return null;
+  // The writing on the paper: pen ink, clearly darker than the paper.
+  const vals = []; for (let y = py0; y <= py1; y += 2) for (let x = px0; x <= px1; x += 2) vals.push(gray[y * W + x]);
+  vals.sort((a, b) => a - b);
+  const dark = vals[Math.floor(vals.length * 0.005)], paperV = vals[Math.floor(vals.length * 0.5)];
+  const inkThr = dark + (paperV - dark) * 0.5;
+  const ink = new Uint8Array(W * H);
+  for (let y = py0; y <= py1; y++) for (let x = px0; x <= px1; x++) if (gray[y * W + x] < inkThr) ink[y * W + x] = 1;
+  for (let y = py0; y <= py1; y++) for (let x = px0; x <= px1;) { // printed lines: long thin strokes across
+    if (!ink[y * W + x]) { x++; continue; }
+    const s = x; while (x <= px1 && ink[y * W + x]) x++;
+    if (x - s > W * 0.12) for (let k = s; k < x; k++) ink[y * W + k] = 0;
+  }
+  for (let x = px0; x <= px1; x++) for (let y = py0; y <= py1;) { // a margin line: a long thin stroke down
+    if (!ink[y * W + x]) { y++; continue; }
+    const s = y; while (y <= py1 && ink[y * W + x]) y++;
+    if (y - s > H * 0.12) for (let k = s; k < y; k++) ink[k * W + x] = 0;
+  }
+  const rows = new Array(H).fill(0), cols = new Array(W).fill(0); let total = 0;
+  for (let y = py0; y <= py1; y++) for (let x = px0; x <= px1; x++) if (ink[y * W + x]) { rows[y]++; cols[x]++; total++; }
+  if (total < 50) return null;
+  // Where the ink is, without the last specks at its edges (dust, a stray dot).
+  const span = (a, lo, hi) => { let acc = 0, s = lo, e = hi; for (let k = lo; k <= hi; k++) { acc += a[k]; if (acc > total * 0.002) { s = k; break; } } acc = 0; for (let k = hi; k >= lo; k--) { acc += a[k]; if (acc > total * 0.002) { e = k; break; } } return [s, e]; };
+  const [wy0, wy1] = span(rows, py0, py1), [wx0, wx1] = span(cols, px0, px1);
+  const padY = Math.round(H * 0.05), padX = Math.round(W * 0.03); // about a line's room around the writing (the line finder needs some blank paper around it)
+  const x = Math.max(px0, wx0 - padX), y = Math.max(py0, wy0 - padY), x2 = Math.min(px1, wx1 + padX), y2 = Math.min(py1, wy1 + padY);
+  if (x2 - x < W * 0.1 || y2 - y < H * 0.03) return null;
+  // Little to cut away (a scan, a photo taken close): the whole picture, as before (cutting changes
+  // the line finder's measure of the spacing a little, and gains nothing there).
+  if ((x2 - x) * (y2 - y) > W * H * 0.85) return null;
+  return { x: x / scale, y: y / scale, w: (x2 - x) / scale, h: (y2 - y) / scale };
+}
+/** The lines of writing, found only where the writing is (see writingArea), as 0–1000 boxes of the whole picture. */
+function findLinesInWriting(src) {
+  const a = writingArea(src);
+  if (!a) return findLines(src);
+  const c = document.createElement("canvas"); c.width = Math.round(a.w); c.height = Math.round(a.h);
+  c.getContext("2d").drawImage(src, a.x, a.y, a.w, a.h, 0, 0, c.width, c.height);
+  const lines = findLines(c);
+  if (!lines) return null;
+  return lines.map((l) => ({ ...l,
+    top: ((a.y + (l.top / 1000) * a.h) / src.height) * 1000, bottom: ((a.y + (l.bottom / 1000) * a.h) / src.height) * 1000,
+    left: ((a.x + (l.left / 1000) * a.w) / src.width) * 1000, right: ((a.x + (l.right / 1000) * a.w) / src.width) * 1000 }));
+}
+
+/**
  * The lines of writing on a (level) page, top to bottom, as 0–1000 boxes; null
  * when the page doesn't look like lines of writing (then Gemini finds them).
  * Works without blank space between lines: it finds the regular spacing of the
@@ -650,12 +749,13 @@ async function streamOnceWith(body, signal, alive) {
   }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
-  let buf = "", text = "", finish = null;
+  let buf = "", text = "", finish = null, usage = null;
   const handle = (block) => {
     for (const line of block.split(/\r?\n/)) {
       if (!line.startsWith("data:")) continue;
       const chunk = JSON.parse(line.slice(5).trim());
       if (chunk.error) throw Object.assign(new ReadError(chunk.error.message || "Gemini error"), { status: chunk.error.code || 500 });
+      if (chunk.usageMetadata) usage = chunk.usageMetadata; // what Google bills for this request (the last chunk has the totals)
       const cand = chunk.candidates?.[0];
       for (const p of cand?.content?.parts || []) if (typeof p.text === "string" && !p.thought) text += p.text;
       if (cand?.finishReason) finish = cand.finishReason;
@@ -673,8 +773,32 @@ async function streamOnceWith(body, signal, alive) {
     }
   }
   if (buf.trim()) handle(buf);
-  return { text, finish };
+  return { text, finish, usage };
 }
+
+// ---------- What each page costs ----------
+// Google's price per million tokens, in US dollars: input, and output (thinking is billed as
+// output). Input that Google already has cached from a recent request with the same beginning
+// (the instructions and the writer's examples) is billed at a tenth. Approximate: check your
+// Google billing for the exact amounts.
+const PRICES = [[/flash-lite/i, 0.30, 2.50], [/flash/i, 0.75, 3.75], [/./, 2.50, 15]];
+const CACHED_SHARE = 0.1;
+const pageCost = new Map(); // page id -> US cents spent on its reading, word check and word choices
+function requestCents(model, u) {
+  if (!u) return 0;
+  const [, inP, outP] = PRICES.find(([re]) => re.test(model));
+  const cached = u.cachedContentTokenCount || 0, prompt = u.promptTokenCount || 0;
+  const out = (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0);
+  return ((prompt - cached + cached * CACHED_SHARE) * inP + out * outP) / 1e4;
+}
+function addCost(pageId, model, usage) {
+  if (!pageId || !usage) return;
+  pageCost.set(pageId, (pageCost.get(pageId) || 0) + requestCents(model, usage));
+}
+const costLabel = (pageId) => {
+  const c = pageCost.get(pageId);
+  return c ? ` · cost about ${c < 0.1 ? "0.1" : c.toFixed(1)}¢` : "";
+};
 
 /** One request: retried when Google is busy, given up after TIMEOUT_MS. */
 // Added to the instructions: Gemini tends to "improve" what people write.
@@ -724,8 +848,8 @@ async function withSlot(fn, low = false) {
 let thinkingRejected = new Set(); // models that refused a thinking setting once
 
 /** One Gemini request returning JSON; retried when Google is busy, given up after TIMEOUT_MS. */
-function askJson(parts, schema, thinking = THINKING, low = false) { return withSlot(() => askJsonNow(parts, schema, thinking), low); }
-async function askJsonNow(parts, schema, thinking) {
+function askJson(parts, schema, thinking = THINKING, low = false, pageId = null) { return withSlot(() => askJsonNow(parts, schema, thinking, pageId), low); }
+async function askJsonNow(parts, schema, thinking, pageId) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   const generationConfig = { responseMimeType: "application/json", responseJsonSchema: schema };
@@ -734,7 +858,9 @@ async function askJsonNow(parts, schema, thinking) {
   try {
     for (let attempt = 0; ; attempt++) {
       try {
-        const { text, finish } = await streamOnce(body, controller.signal);
+        const model = getModel();
+        const { text, finish, usage } = await streamOnce(body, controller.signal);
+        addCost(pageId, model, usage);
         if (finish && !["STOP", "FINISH_REASON_UNSPECIFIED"].includes(finish)) throw new ReadError(`Gemini stopped: ${finish}`);
         if (!text) throw new ReadError("Gemini gave no answer.");
         return JSON.parse(text);
@@ -889,7 +1015,7 @@ const WORD_SCHEMA = {
  * a sentence or topic to guess from. Returns per line {text, unsure: [words]},
  * or null for lines that couldn't be split into words.
  */
-async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = false) {
+async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = false, pageId = null) {
   const items = []; // {line, pos, box}
   const perLine = lines.map((line, i) => {
     const h = line.bottom - line.top;
@@ -913,17 +1039,23 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
   let done = 0, answered = 0;
   onWords(0, items.length);
   const readBatch = async (batch) => {
-    const parts = [...known, { text: forMixed(`Below are ${batch.length} images. Each shows ONE handwritten Hebrew word (sometimes with a punctuation mark, sometimes two words), cut out of a page; they are in random order and do not form a text. For each image, write exactly the letters drawn in it, letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation. Ignore cut-off strokes at the image's edges that belong to neighbouring words or lines. There is no sentence to help you: never guess a word from meaning. Copy every punctuation mark in the image too: . , : ; ? ! ( ) [ ] quotation marks, ״ ׳ ־ – /, attached to the word as written. If you can't make out a letter, write □ in its place (a □ is always better than a guess); if a letter is merely uncertain, write your best reading and set "sure" to false. Answer with one entry per numbered image, using the number written just before it ("Image 1:", "Image 2:" …); any example lines shown earlier are not numbered images and get no entry.`, ["ONE handwritten Hebrew word", "ONE handwritten word, Hebrew or English"], ["letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation.", "letter by letter in the word's own script, never translated or transliterated: a Hebrew word right to left, with its final letters (ך ם ן ף ץ) and gershayim/geresh (״ ׳); an English word left to right, with its capital letters as written; and its punctuation."]) }];
-    for (const [k, it] of batch.entries()) {
+    const partsFor = async (list) => {
+    const parts = [...known, { text: forMixed(`Below are ${list.length} images. Each shows ONE handwritten Hebrew word (sometimes with a punctuation mark, sometimes two words), cut out of a page; they are in random order and do not form a text. For each image, write exactly the letters drawn in it, letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation. Ignore cut-off strokes at the image's edges that belong to neighbouring words or lines. There is no sentence to help you: never guess a word from meaning. Copy every punctuation mark in the image too: . , : ; ? ! ( ) [ ] quotation marks, ״ ׳ ־ – /, attached to the word as written. If you can't make out a letter, write □ in its place (a □ is always better than a guess); if a letter is merely uncertain, write your best reading and set "sure" to false. Answer with one entry per numbered image, using the number written just before it ("Image 1:", "Image 2:" …); any example lines shown earlier are not numbered images and get no entry.`, ["ONE handwritten Hebrew word", "ONE handwritten word, Hebrew or English"], ["letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation.", "letter by letter in the word's own script, never translated or transliterated: a Hebrew word right to left, with its final letters (ך ם ן ף ץ) and gershayim/geresh (״ ׳); an English word left to right, with its capital letters as written; and its punctuation."]) }];
+    for (const [k, it] of list.entries()) {
       const crop = cropLine(bitmap, it.box, 240);
       parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(crop, 0.92)) } });
     }
-    // Once more if the answer left words out (a failed request was already retried inside askJson).
+    return parts;
+    };
+    // Once more if the answer left words out (a failed request was already retried inside askJson):
+    // only the words left out are sent again, in the same way, not the whole batch (each word is read
+    // alone; on a dense page the whole batches sent again were about a third more pictures).
+    let ask = batch;
     for (let attempt = 0; attempt < 2; attempt++) try {
-      const res = await askJson(parts, WORD_SCHEMA, WORD_THINKING, low);
+      const res = await askJson(await partsFor(ask), WORD_SCHEMA, WORD_THINKING, low, pageId);
       answered++;
       for (const r of res.words || []) {
-        const it = batch[Number(r.image) - 1];
+        const it = ask[Number(r.image) - 1];
         if (!it || typeof r.text !== "string") continue; // missing: that line is read whole instead
         if (!r.text.trim()) {
           // Empty: in Hebrew a line with a word missing is read whole instead; in a line with
@@ -935,6 +1067,7 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
         sure[it.line][it.pos] = r.sure !== false;
       }
       if (batch.every((it) => texts[it.line][it.pos] !== null)) break;
+      ask = batch.filter((it) => texts[it.line][it.pos] === null);
     } catch (e) {
       console.warn("Word-by-word step failed for some words:", e);
       break;
@@ -1363,7 +1496,7 @@ function addLexiconFlags(l) {
   return l;
 }
 
-async function checkAgainstLexicon(bitmap, lines, segsPerLine) {
+async function checkAgainstLexicon(bitmap, lines, segsPerLine, pageId = null) {
   await loadLexicon();
   if (!lexicon.size) return lines;
   const asks = [];
@@ -1389,7 +1522,7 @@ async function checkAgainstLexicon(bitmap, lines, segsPerLine) {
       parts.push({ inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, a.box, 240), 0.92)) } });
     }
     try {
-      const res = await askJson(parts, PICK_SCHEMA, WORD_THINKING);
+      const res = await askJson(parts, PICK_SCHEMA, WORD_THINKING, false, pageId);
       for (const r of res.answers || []) {
         const a = batch[Number(r.image) - 1];
         const choice = String(r.choice || "").replace(/[«»]/g, "").trim();
@@ -1411,7 +1544,7 @@ async function checkAgainstLexicon(bitmap, lines, segsPerLine) {
  * "improve") the sentence. Returns the literal text per line (null where a
  * line could not be read).
  */
-async function readLinesExactly(bitmap, lines, known, { group = EXACT_BATCH, thinking = THINKING, onLines = () => {}, extra = "" } = {}) {
+async function readLinesExactly(bitmap, lines, known, { group = EXACT_BATCH, thinking = THINKING, onLines = () => {}, extra = "", pageId = null } = {}) {
   const order = lines.map((_, i) => i);
   for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
   const out = new Array(lines.length).fill(null);
@@ -1430,7 +1563,7 @@ async function readLinesExactly(bitmap, lines, known, { group = EXACT_BATCH, thi
       parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(crop, 0.92)) } });
     }
     try {
-      const res = await askJson(parts, EXACT_SCHEMA, thinking);
+      const res = await askJson(parts, EXACT_SCHEMA, thinking, false, pageId);
       for (const idx of batch) out.answered.add(idx);
       for (const r of res.lines || []) {
         const idx = batch[Number(r.image) - 1];
@@ -1517,12 +1650,12 @@ async function readPage(doc, page, onStep) {
   const known = await learnedParts(writer, page.id, readMode() === "careful" ? EXAMPLES : WORD_EXAMPLES);
   onStep(1);
   let boxes = null;
-  try { boxes = findLines(bitmap); } catch (e) { console.warn("Couldn't find the lines here:", e); }
+  try { boxes = findLinesInWriting(bitmap); } catch (e) { console.warn("Couldn't find the lines here:", e); }
   let lines = null;
   if (boxes?.length) {
     onStep(1, boxes.map((b) => ({ ...b, text: "", unclear: [] })));
     const read = await readLinesExactly(bitmap, boxes, known, {
-      group: LINE_GROUP, thinking: lineThinking(),
+      group: LINE_GROUP, thinking: lineThinking(), pageId: page.id,
       onLines: (out) => onStep(1, boxes.map((b, i) => ({ ...b, text: MIXED ? hebMarksIn(noForeign(out[i]?.text ?? "")) : out[i]?.text ?? "", unclear: out[i]?.unclear || [], done: !!out[i], ...(out[i]?.dir ? { dir: out[i].dir } : {}) }))),
     }).catch((e) => {
       if (/key isn't accepted/.test(e.message)) throw e; // reading the whole page wouldn't help
@@ -1532,14 +1665,14 @@ async function readPage(doc, page, onStep) {
     // Lines whose group failed are tried once more, on their own.
     const missing = read ? read.map((r, i) => (r ? null : i)).filter((i) => i !== null) : [];
     if (missing.length) {
-      const again = await readLinesExactly(bitmap, missing.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking() }).catch(() => []);
+      const again = await readLinesExactly(bitmap, missing.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), pageId: page.id }).catch(() => []);
       // A line still without an entry although Gemini answered for it has nothing readable on it.
       missing.forEach((i, k) => { if (again[k]) read[i] = again[k]; else if (again.answered?.has(k)) read[i] = { text: "", unclear: [] }; });
     }
     // Hebrew + English: a line with letters of another alphabet is read once more on its own.
     const foreign = MIXED && read ? read.map((r, i) => (r && hasForeign(r.text) ? i : null)).filter((i) => i !== null) : [];
     if (foreign.length) {
-      const again = await readLinesExactly(bitmap, foreign.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), extra: FOREIGN_REMINDER }).catch(() => []);
+      const again = await readLinesExactly(bitmap, foreign.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), extra: FOREIGN_REMINDER, pageId: page.id }).catch(() => []);
       foreign.forEach((i, k) => { if (again[k] && !hasForeign(again[k].text)) read[i] = again[k]; });
     }
     if (read && read.every(Boolean)) {
@@ -1553,11 +1686,11 @@ async function readPage(doc, page, onStep) {
   if (!lines) {
     const small = await canvasBlob(toCanvas(bitmap, IMAGE_EDGE), 0.9);
     const pagePart = { inlineData: { mimeType: "image/jpeg", data: await blobBase64(small) }, mediaResolution: { level: "MEDIA_RESOLUTION_HIGH" } };
-    lines = cleanLines((await askJson([...known, pagePart, { text: "Transcribe all the handwriting on this page." }], LINE_SCHEMA, lineThinking())).lines || []);
+    lines = cleanLines((await askJson([...known, pagePart, { text: "Transcribe all the handwriting on this page." }], LINE_SCHEMA, lineThinking(), false, page.id)).lines || []);
   }
   try {
     lines = lines.map((l) => applyMemory(fixAbbreviations({ ...l, alts: l.alts || [] }), writer));
-    lines = await checkAgainstLexicon(bitmap, lines, null);
+    lines = await checkAgainstLexicon(bitmap, lines, null, page.id);
   } catch (e) {
     console.error("Word-list check failed:", e);
   }
@@ -1602,7 +1735,7 @@ async function checkWordsOnce(docId, pageId, readId) {
   try {
     byWord = await readWordsExactly(bitmap, lines, known, (done, total) => {
       if (done < total) writes = writes.then(() => (finished ? null : updateSameRead(docId, pageId, readId, { checking: { done, total } }))).catch(() => {});
-    }, true);
+    }, true, pageId);
   } catch (e) {
     console.warn("The word check couldn't run:", e);
     finished = true; await writes;
@@ -1829,6 +1962,7 @@ async function runJob({ docId, pageId }) {
   if (!page) return;
   try {
     const readId = uid(), started = Date.now();
+    pageCost.delete(pageId); // a new reading: counted from zero
     await updatePage(docId, pageId, { status: "working", step: 0, draft: null, words: null, checking: null, error: null, readId, readSeconds: null });
     const lines = await readPage(doc, page, (step, draft) => updatePage(docId, pageId, { step, ...(draft ? { draft } : {}) }));
     await updatePage(docId, pageId, { status: "done", lines, draft: null, step: 0, checking: { done: 0, total: 0 }, readSeconds: Math.round((Date.now() - started) / 1000) });
@@ -2079,7 +2213,7 @@ function fillLabel(st, page) {
   if (page.status === "done") {
     const n = page.lines.filter((l) => l.unclear.length || (l.empty && !l.text)).length;
     const c = page.checking;
-    st.innerHTML = esc(`${page.lines.length} lines${page.readSeconds != null ? ` · read in ${page.readSeconds} s` : ""}${n ? ` · ${n} to check` : ""}`)
+    st.innerHTML = esc(`${page.lines.length} lines${page.readSeconds != null ? ` · read in ${page.readSeconds} s` : ""}${n ? ` · ${n} to check` : ""}${costLabel(page.id)}`)
       + (c ? ` · <span class="spinner"></span>checking every word${c.total ? ` (${c.done} of ${c.total})` : ""}…` : "")
       + (page.optionsProgress ? ` · <span class="spinner"></span>getting word options (${page.optionsProgress.done} of ${page.optionsProgress.total})…` : "");
   }
@@ -2563,7 +2697,7 @@ async function optionsForWord(page, line, index, count, text) {
   const writer = state.doc?.writerId ? await getOne("writers", state.doc.writerId) : null;
   const known = await learnedParts(writer, page.id, WORD_EXAMPLES);
   const parts = [...known, { text: optionsPrompt(1) }, { text: "Image 1:" }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, spot.box, 240), 0.92)) } }];
-  const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING);
+  const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, false, page.id);
   const r = (res.words || []).find((x) => Number(x.image) === 1) || (res.words || [])[0];
   return Array.isArray(r?.options) ? r.options.filter((o) => typeof o === "string" && o.trim() && !(MIXED && hasForeign(o))).map(hebMarksIn).map((o) => o.trim().replace(/\s+/g, " ")).slice(0, 5) : [];
 }
@@ -2615,7 +2749,7 @@ async function fetchWordOptionsOnce(docId, pageId, { onlyFlagged = false } = {})
       for (const [k, it] of batch.entries()) {
         parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, it.box, 240), 0.92)) } });
       }
-      const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, true);
+      const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, true, pageId);
       for (const r of res.words || []) {
         const it = batch[Number(r.image) - 1];
         if (it && Array.isArray(r.options)) perLine[it.line][it.pos] = r.options.filter((o) => typeof o === "string" && o.trim() && !(MIXED && hasForeign(o))).map(hebMarksIn).map((o) => o.trim().replace(/\s+/g, " ")).slice(0, 5);
