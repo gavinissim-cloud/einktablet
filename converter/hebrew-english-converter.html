@@ -710,6 +710,34 @@ function findLines(src) {
   });
 }
 
+// ---------- Cleaned, smaller pictures (being tested) ----------
+// For the accuracy test only (localStorage picture_quality=clean): each cut-out picture cleaned
+// (grey, the ink made dark and the paper white, so faint strokes and shadows don't matter) and sent
+// at a lower quality, which Google bills much less (lines medium, single words low). Off by default:
+// the pictures are sent as they always were.
+function pictureQuality() { try { return LS.getItem("picture_quality") === "clean" ? "clean" : "best"; } catch { return "best"; } }
+function cleanPicture(src) {
+  const c = document.createElement("canvas"); c.width = src.width; c.height = src.height;
+  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0);
+  const img = g.getImageData(0, 0, c.width, c.height), d = img.data, n = c.width * c.height;
+  const gray = new Float32Array(n);
+  for (let i = 0; i < n; i++) gray[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114;
+  const sorted = Array.from(gray).sort((a, b) => a - b);
+  const ink = sorted[Math.floor(n * 0.01)], paper = sorted[Math.floor(n * 0.6)];
+  const span = Math.max(20, paper - ink);
+  for (let i = 0; i < n; i++) {
+    const v = Math.min(1, Math.max(0, (gray[i] - ink) / span)) ** 1.6 * 255; // ink darker, paper white
+    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+/** A cut-out picture as a part of a request: `kind` "line" or "word". */
+async function cropPart(canvas, kind) {
+  if (pictureQuality() !== "clean") return { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(canvas, 0.92)) } };
+  return { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cleanPicture(canvas), 0.92)) }, mediaResolution: { level: kind === "line" ? "MEDIA_RESOLUTION_MEDIUM" : "MEDIA_RESOLUTION_LOW" } };
+}
+
 // ---------- Gemini ----------
 class ReadError extends Error {}
 
@@ -1043,7 +1071,7 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
     const parts = [...known, { text: forMixed(`Below are ${list.length} images. Each shows ONE handwritten Hebrew word (sometimes with a punctuation mark, sometimes two words), cut out of a page; they are in random order and do not form a text. For each image, write exactly the letters drawn in it, letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation. Ignore cut-off strokes at the image's edges that belong to neighbouring words or lines. There is no sentence to help you: never guess a word from meaning. Copy every punctuation mark in the image too: . , : ; ? ! ( ) [ ] quotation marks, ״ ׳ ־ – /, attached to the word as written. If you can't make out a letter, write □ in its place (a □ is always better than a guess); if a letter is merely uncertain, write your best reading and set "sure" to false. Answer with one entry per numbered image, using the number written just before it ("Image 1:", "Image 2:" …); any example lines shown earlier are not numbered images and get no entry.`, ["ONE handwritten Hebrew word", "ONE handwritten word, Hebrew or English"], ["letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation.", "letter by letter in the word's own script, never translated or transliterated: a Hebrew word right to left, with its final letters (ך ם ן ף ץ) and gershayim/geresh (״ ׳); an English word left to right, with its capital letters as written; and its punctuation."]) }];
     for (const [k, it] of list.entries()) {
       const crop = cropLine(bitmap, it.box, 240);
-      parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(crop, 0.92)) } });
+      parts.push({ text: `Image ${k + 1}:` }, await cropPart(crop, "word"));
     }
     return parts;
     };
@@ -1519,7 +1547,7 @@ async function checkAgainstLexicon(bitmap, lines, segsPerLine, pageId = null) {
     const parts = [{ text: forMixed(`Each image below shows one handwritten Hebrew word, with a few candidate spellings. For each image, look only at the letters drawn and answer with the candidate whose letters match the handwriting EXACTLY, letter for letter. If none matches exactly (for example the writer spelled it differently), answer "none". Do not pick a candidate because it is a more common or more correct word.`, ["one handwritten Hebrew word", "one handwritten word (Hebrew or English)"]) }];
     for (const [k, a] of batch.entries()) {
       parts.push({ text: `Image ${k + 1}, candidates: ${a.candidates.map((c) => `«${c}»`).join(", ")}` });
-      parts.push({ inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, a.box, 240), 0.92)) } });
+      parts.push(await cropPart(cropLine(bitmap, a.box, 240), "word"));
     }
     try {
       const res = await askJson(parts, PICK_SCHEMA, WORD_THINKING, false, pageId);
@@ -1560,7 +1588,7 @@ async function readLinesExactly(bitmap, lines, known, { group = EXACT_BATCH, thi
       const h = box.bottom - box.top;
       const loose = { ...box, top: Math.max(0, box.top - h * 0.15), bottom: Math.min(1000, box.bottom + h * 0.15) };
       const crop = cropLine(bitmap, loose, 320);
-      parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(crop, 0.92)) } });
+      parts.push({ text: `Image ${k + 1}:` }, await cropPart(crop, "line"));
     }
     try {
       const res = await askJson(parts, EXACT_SCHEMA, thinking, false, pageId);
@@ -2736,7 +2764,7 @@ async function optionsForWord(page, line, index, count, text) {
   const bitmap = await pageBitmap(page);
   const writer = state.doc?.writerId ? await getOne("writers", state.doc.writerId) : null;
   const known = await learnedParts(writer, page.id, WORD_EXAMPLES);
-  const parts = [...known, { text: optionsPrompt(1) }, { text: "Image 1:" }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, spot.box, 240), 0.92)) } }];
+  const parts = [...known, { text: optionsPrompt(1) }, { text: "Image 1:" }, await cropPart(cropLine(bitmap, spot.box, 240), "word")];
   const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, false, page.id);
   const r = (res.words || []).find((x) => Number(x.image) === 1) || (res.words || [])[0];
   return Array.isArray(r?.options) ? r.options.filter((o) => typeof o === "string" && o.trim() && !(MIXED && hasForeign(o))).map(hebMarksIn).map((o) => o.trim().replace(/\s+/g, " ")).slice(0, 5) : [];
@@ -2787,7 +2815,7 @@ async function fetchWordOptionsOnce(docId, pageId, { onlyFlagged = false } = {})
     const parts = [...known, { text: optionsPrompt(batch.length) }];
     try {
       for (const [k, it] of batch.entries()) {
-        parts.push({ text: `Image ${k + 1}:` }, { inlineData: { mimeType: "image/jpeg", data: await blobBase64(await canvasBlob(cropLine(bitmap, it.box, 240), 0.92)) } });
+        parts.push({ text: `Image ${k + 1}:` }, await cropPart(cropLine(bitmap, it.box, 240), "word"));
       }
       const res = await askJson(parts, OPTIONS_SCHEMA, WORD_THINKING, true, pageId);
       for (const r of res.words || []) {
