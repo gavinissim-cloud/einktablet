@@ -172,6 +172,9 @@ export async function start(FILE, { writer = "Tester" } = {}) {
   page.on("pageerror", (e) => errors.push(e.stack));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   await page.goto("file://" + FILE);
+  // The tests' fake Gemini knows each picture by a code painted on it, which cleaning would wash
+  // out: pictures as they are (tests/t17-pictures.mjs checks the cleaned ones).
+  await page.evaluate(() => { const k = (/english/.test(location.pathname) ? "he-en:" : "") + "picture_quality"; if (!localStorage.getItem(k)) localStorage.setItem(k, "best"); });
   return { browser, ctx, page, errors };
 }
 

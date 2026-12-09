@@ -710,12 +710,13 @@ function findLines(src) {
   });
 }
 
-// ---------- Cleaned, smaller pictures (being tested) ----------
-// For the accuracy test only (localStorage picture_quality=clean): each cut-out picture cleaned
-// (grey, the ink made dark and the paper white, so faint strokes and shadows don't matter) and sent
-// at a lower quality, which Google bills much less (lines medium, single words low). Off by default:
-// the pictures are sent as they always were.
-function pictureQuality() { try { return LS.getItem("picture_quality") === "clean" ? "clean" : "best"; } catch { return "best"; } }
+// ---------- Cleaned, smaller pictures ----------
+// Each cut-out picture is cleaned (grey, the ink made dark and the paper white, so faint strokes and
+// shadows don't matter) and sent at a lower quality, which Google bills much less (lines medium,
+// single words low). On the ivrit.ai handwriting benchmark: the same share of words wrong (39.1%)
+// at 12.6¢ a page instead of 30.6¢. Settings can send the pictures as they are, at full quality
+// (localStorage picture_quality=best).
+function pictureQuality() { try { return LS.getItem("picture_quality") === "best" ? "best" : "clean"; } catch { return "clean"; } }
 function cleanPicture(src) {
   const c = document.createElement("canvas"); c.width = src.width; c.height = src.height;
   const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0);
@@ -3284,6 +3285,7 @@ $("#settingsBtn").onclick = async () => {
     <p><label><input type="radio" name="readMode" value="fast"> <b>Fast</b> (recommended): every line read at once with Gemini Flash; a page takes seconds.</label></p>
     <p><label><input type="radio" name="readMode" value="careful"> <b>Most careful</b>: the strongest Pro model, thinking deeply; slower and costs more, for very hard pages.</label></p>
     <p><label><input type="checkbox" id="autoOptions"> Prepare word choices ahead for the highlighted words: after a page is read, Gemini gives its 5 best readings of each highlighted word in the background (any other word gets them when you click it; "More word options" prepares them for every word)</label></p>
+    <p><label><input type="checkbox" id="bestPictures"> Send the handwriting pictures as they are, at full quality: about twice the price of a page. (Normally they are cleaned, the ink made dark and the paper white, and sent smaller: on our test pages just as accurate.)</label></p>
     <details><summary class="muted">Choose a specific model (advanced)</summary>
     <p><select id="modelPick" style="width:100%"><option>Loading the models your key can use…</option></select></p></details>
     <p class="muted">Gemini key (saved only in this browser). Paste a new one to replace it, or leave empty to keep it.</p>
@@ -3294,6 +3296,7 @@ $("#settingsBtn").onclick = async () => {
   const current = chosenModel();
   wrap.querySelector(`input[name=readMode][value=${readMode()}]`).checked = true;
   wrap.querySelector("#autoOptions").checked = autoWordOptions();
+  wrap.querySelector("#bestPictures").checked = pictureQuality() === "best";
   listModels().then((models) => {
     pick.innerHTML = "";
     pick.add(new Option("Automatic, by the choice above (recommended)", AUTO, false, current === AUTO));
@@ -3314,6 +3317,7 @@ $("#settingsBtn").onclick = async () => {
     if (k) setKey(k);
     setReadMode(wrap.querySelector("input[name=readMode]:checked")?.value || "fast");
     try { LS.setItem("auto_options", wrap.querySelector("#autoOptions").checked ? "on" : "off"); } catch {}
+    try { LS.setItem("picture_quality", wrap.querySelector("#bestPictures").checked ? "best" : "clean"); } catch {}
     if (pick.value && !pick.value.startsWith("Loading")) { setModel(pick.value); autoModel = null; }
     wrap.remove();
     pickBestModel().then(() => notify(`Saved. Pages will be read ${readMode() === "careful" ? "carefully" : "fast"}, with ${getModel()}.`));
