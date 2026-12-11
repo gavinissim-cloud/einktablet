@@ -138,6 +138,7 @@ body.mixed .doc, body.mixed .he, body.mixed .popover button { unicode-bidi: plai
         <span class="tabs"><button id="viewLines" class="on">Line by line</button> <button id="viewDoc">Document</button></span>
         <span class="grow muted" id="docStatus"></span>
         <label class="muted"><input type="checkbox" id="plainPunct"> Keyboard punctuation (" ' -)</label>
+        <label class="muted" title="Line by line: one line for each handwritten line. Flowing text: the lines of a paragraph joined, for Word; a new paragraph where the page has a bigger empty space, an indented line, or after a line that ends well short.">Export <select id="exportFlow"><option value="lines">line by line</option><option value="flow">as flowing text</option></select></label>
         <button id="exportWord">Word ⬇</button>
         <button id="exportTxt">TXT ⬇</button>
         <button id="copyAll">Copy</button>
@@ -3191,7 +3192,73 @@ async function addFiles(files) {
 
 // ---------- Export ----------
 function plain(t) { return $("#plainPunct").checked ? t.replace(/״/g, '"').replace(/׳/g, "'").replace(/־/g, "-") : t; }
-function allText() { return state.doc.pages.filter((p) => p.status === "done").map((p) => p.lines.map((l) => exportLine(plain(l.text), MIXED ? lineDirOn(p.lines, l) : "rtl")).join("\n")).join("\n\n"); }
+// Export line by line (one line for each handwritten line) or as flowing text (a paragraph's lines
+// joined, for a Word document).
+function exportFlow() { try { return LS.getItem("export_flow") === "flow"; } catch { return false; } }
+$("#exportFlow").value = exportFlow() ? "flow" : "lines";
+$("#exportFlow").onchange = () => { try { LS.setItem("export_flow", $("#exportFlow").value); } catch {} };
+/** Where a line's writing starts and ends on the page (0–1000), from its ink (thin printed lines don't count); null if there's none. */
+function inkSpan(bitmap, box) {
+  const W = bitmap.width, H = bitmap.height;
+  const x0 = (box.left / 1000) * W, x1 = (box.right / 1000) * W, y0 = (box.top / 1000) * H, y1 = (box.bottom / 1000) * H;
+  if (y1 - y0 < 4 || x1 - x0 < 4) return null;
+  const ch = 40, cw = Math.max(1, Math.min(4000, Math.round(((x1 - x0) * ch) / (y1 - y0))));
+  const c = document.createElement("canvas"); c.width = cw; c.height = ch;
+  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(bitmap, x0, y0, x1 - x0, y1 - y0, 0, 0, cw, ch);
+  const px = g.getImageData(0, 0, cw, ch).data, gray = new Float32Array(cw * ch);
+  for (let i = 0; i < cw * ch; i++) gray[i] = px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114;
+  const paper = Array.from(gray).sort((a, b) => a - b)[Math.floor(gray.length * 0.5)];
+  const inked = (x) => { let k = 0; for (let y = 0; y < ch; y++) if (gray[y * cw + x] < paper * 0.7) k++; return k > 3; };
+  let l = 0, r = cw - 1;
+  while (l < cw && !inked(l)) l++;
+  while (r > l && !inked(r)) r--;
+  if (l >= r) return null;
+  return { left: box.left + (l / cw) * (box.right - box.left), right: box.left + (r / cw) * (box.right - box.left) };
+}
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+/**
+ * A page's text for export: [{text, dir}] — one for each line, or (flowing text) one for each
+ * paragraph. Lines with no text (crossed out, or nothing on them) are left out. A new paragraph
+ * starts where the handwriting shows one: a clearly bigger space above the line than between lines,
+ * the line starting further in than the others (an indent), or the line before it ending well short.
+ */
+async function pageText(p) {
+  const all = p.lines.map((l) => { const dir = MIXED ? lineDirOn(p.lines, l) : "rtl"; return { l, dir, text: exportLine(plain(l.text), dir) }; });
+  if (!exportFlow()) return all.map(({ text, dir }) => ({ text, dir }));
+  let bmp = null; try { bmp = await loadBitmap(p.image); } catch {}
+  const spans = all.map(({ l }) => { try { return bmp && l.top != null ? inkSpan(bmp, l) : null; } catch { return null; } });
+  const tops = p.lines.map((l) => l.top);
+  const steps = []; for (let i = 1; i < tops.length; i++) if (tops[i] != null && tops[i - 1] != null && tops[i] > tops[i - 1]) steps.push(tops[i] - tops[i - 1]);
+  const pitch = median(steps);
+  const full = all.map((x, i) => (x.l.text.trim() && spans[i] ? spans[i] : null));
+  const starts = full.filter(Boolean).map((sp) => sp.right), ends = full.filter(Boolean).map((sp) => sp.left), widths = full.filter(Boolean).map((sp) => sp.right - sp.left);
+  // the page's margins: where most lines start and end (right to left)
+  const sortedS = [...starts].sort((a, b) => b - a), sortedE = [...ends].sort((a, b) => a - b);
+  const startEdge = sortedS[Math.floor(sortedS.length * 0.2)] ?? 1000, endEdge = sortedE[Math.floor(sortedE.length * 0.2)] ?? 0, width = median(widths) || 1;
+  const out = []; let cur = null, prevText = -1;
+  all.forEach((x, i) => {
+    if (!x.l.text.trim()) return; // crossed out or empty: left out
+    let start = !cur;
+    if (cur && prevText >= 0) {
+      const sp = spans[i], pv = spans[prevText];
+      const ltr = x.dir === "ltr";
+      const gap = pitch && tops[i] != null && i > 0 && tops[i - 1] != null && tops[i] - tops[i - 1] > pitch * 1.8; // a clearly bigger space above (no line found there)
+      const indent = sp && (ltr ? sp.left - Math.min(...ends) > width * 0.06 : startEdge - sp.right > width * 0.06);
+      const short = pv && (ltr ? Math.max(...starts) - pv.right > width * 0.25 : pv.left - endEdge > width * 0.25);
+      start = gap || indent || short;
+    }
+    if (start) { cur = { text: x.text, dir: x.dir }; out.push(cur); }
+    else cur.text += (/[־-]$/.test(cur.text) ? "" : " ") + x.text; // a word broken with a maqaf at the end of a line is joined
+    prevText = i;
+  });
+  return out;
+}
+async function allText() {
+  const pages = state.doc.pages.filter((p) => p.status === "done");
+  const texts = [];
+  for (const p of pages) texts.push((await pageText(p)).map((x) => x.text).join("\n"));
+  return texts.join("\n\n");
+}
 function download(blob, name) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -3352,16 +3419,16 @@ $("#writerSelect").onchange = async () => {
   for (const p of doc.pages) await learnFromPage(doc, p);
   showDoc(doc.id);
 };
-$("#exportTxt").onclick = () => download(new Blob([allText()], { type: "text/plain;charset=utf-8" }), fileName() + ".txt");
-$("#copyAll").onclick = async () => { await navigator.clipboard.writeText(allText()); notify("Copied."); };
-$("#exportWord").onclick = () => {
+$("#exportTxt").onclick = async () => download(new Blob([await allText()], { type: "text/plain;charset=utf-8" }), fileName() + ".txt");
+$("#copyAll").onclick = async () => { await navigator.clipboard.writeText(await allText()); notify("Copied."); };
+$("#exportWord").onclick = async () => {
   const paras = [];
   const done = state.doc.pages.filter((p) => p.status === "done");
-  done.forEach((p, i) => {
+  for (const [i, p] of done.entries()) {
     if (done.length > 1) paras.push([p.name, true]);
-    for (const l of p.lines) { const dir = MIXED ? lineDirOn(p.lines, l) : "rtl"; paras.push([exportLine(plain(l.text), dir), false, dir]); }
+    for (const x of await pageText(p)) paras.push([x.text, false, x.dir]);
     if (i < done.length - 1) paras.push(["", false]);
-  });
+  }
   download(docx(paras), fileName() + ".docx");
 };
 $("#writerBack").onclick = () => goHome();
