@@ -1070,7 +1070,7 @@ async function readWordsExactly(bitmap, lines, known, onWords = () => {}, low = 
   onWords(0, items.length);
   const readBatch = async (batch) => {
     const partsFor = async (list) => {
-    const parts = [...known, { text: forMixed(`Below are ${list.length} images. Each shows ONE handwritten Hebrew word (sometimes with a punctuation mark, sometimes two words), cut out of a page; they are in random order and do not form a text. For each image, write exactly the letters drawn in it, letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation. Ignore cut-off strokes at the image's edges that belong to neighbouring words or lines. There is no sentence to help you: never guess a word from meaning. Copy every punctuation mark in the image too: . , : ; ? ! ( ) [ ] quotation marks, ״ ׳ ־ – /, attached to the word as written. If you can't make out a letter, write □ in its place (a □ is always better than a guess); if a letter is merely uncertain, write your best reading and set "sure" to false. Answer with one entry per numbered image, using the number written just before it ("Image 1:", "Image 2:" …); any example lines shown earlier are not numbered images and get no entry.`, ["ONE handwritten Hebrew word", "ONE handwritten word, Hebrew or English"], ["letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation.", "letter by letter in the word's own script, never translated or transliterated: a Hebrew word right to left, with its final letters (ך ם ן ף ץ) and gershayim/geresh (״ ׳); an English word left to right, with its capital letters as written; and its punctuation."]) }];
+    const parts = [...known, { text: forMixed(`Below are ${list.length} images. Each shows ONE handwritten Hebrew word (sometimes with a punctuation mark, sometimes two words), cut out of a page; they are in random order and do not form a text. For each image, write exactly the letters drawn in it, letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation. Ignore cut-off strokes at the image's edges that belong to neighbouring words or lines. There is no sentence to help you: never guess a word from meaning. Copy every punctuation mark in the image too: . , : ; ? ! ( ) [ ] quotation marks, ״ ׳ ־ – /, attached to the word as written. If you can't make out a letter, write □ in its place (a □ is always better than a guess); if a letter is merely uncertain, write your best reading and set "sure" to false. If the word in an image is crossed out (a line drawn through it, or scribbled over), write nothing for it: an empty text. Answer with one entry per numbered image, using the number written just before it ("Image 1:", "Image 2:" …); any example lines shown earlier are not numbered images and get no entry.`, ["ONE handwritten Hebrew word", "ONE handwritten word, Hebrew or English"], ["letter by letter, right to left, including final letters (ך ם ן ף ץ), gershayim/geresh (״ ׳) and punctuation.", "letter by letter in the word's own script, never translated or transliterated: a Hebrew word right to left, with its final letters (ך ם ן ף ץ) and gershayim/geresh (״ ׳); an English word left to right, with its capital letters as written; and its punctuation."]) }];
     for (const [k, it] of list.entries()) {
       const crop = cropLine(bitmap, it.box, 240);
       parts.push({ text: `Image ${k + 1}:` }, await cropPart(crop, "word"));
@@ -1704,6 +1704,18 @@ async function readPage(doc, page, onStep) {
     if (foreign.length) {
       const again = await readLinesExactly(bitmap, foreign.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), extra: FOREIGN_REMINDER, pageId: page.id }).catch(() => []);
       foreign.forEach((i, k) => { if (again[k] && !hasForeign(again[k].text)) read[i] = again[k]; });
+    }
+    // Lines whose reading looks wrong are read once more, each on its own: too much text for the ink
+    // on the line (Gemini put a neighbouring line's text in it, leaving that one empty), or the
+    // same words twice in a row; and an empty line next to one with too much text.
+    const suspects = read && read.every(Boolean) ? suspectLines(bitmap, boxes, read) : null;
+    if (suspects?.lines.length) {
+      const again = await readLinesExactly(bitmap, suspects.lines.map((i) => boxes[i]), known, { group: 1, thinking: lineThinking(), pageId: page.id }).catch(() => []);
+      suspects.lines.forEach((i, k) => {
+        const r = again[k];
+        if (!r?.text) return;
+        if (!read[i].text || !suspects.isSuspect(i, r.text)) read[i] = r; // kept only if it looks right now
+      });
     }
     if (read && read.every(Boolean)) {
       // A line answered with nothing stays (empty, flagged) next to its picture, never silently dropped.
@@ -2600,6 +2612,40 @@ function lineInk(bitmap, box) {
   let n = 0;
   for (let x = 0; x < cw; x++) { let k = 0; for (let y = 0; y < ch; y++) if (gray[y * cw + x] < paper * 0.7) k++; if (k > 3) n++; }
   return (n / cw) * (box.right - box.left);
+}
+/**
+ * The lines whose reading looks wrong (see readPage): {lines: their numbers, isSuspect(i, text)}.
+ * Too much text: more letters for the width of the line's ink than 1.8 times the page's usual.
+ */
+function suspectLines(bitmap, boxes, read) {
+  const letters = (t) => (t.match(/[\u05d0-\u05eaA-Za-z0-9]/g) || []).length;
+  // how wide the writing is: from where it starts to where it ends (faint strokes in between don't
+  // make it narrower, as counting the ink would)
+  const ink = boxes.map((b) => { try { const sp = inkSpan(bitmap, b); return sp ? sp.right - sp.left : 0; } catch { return 0; } });
+  const repeated = (text) => {
+    const w = text.split(/\s+/).map((x) => x.replace(/[^\u05d0-\u05eaA-Za-z0-9]/g, "")).filter(Boolean);
+    for (let n = 3; n * 2 <= w.length; n++) for (let k = 0; k + 2 * n <= w.length; k++) if (w.slice(k, k + n).join(" ") === w.slice(k + n, k + 2 * n).join(" ")) return true;
+    return false;
+  };
+  // the page's usual letters for the width of ink: the lower middle, without lines with repeated
+  // words (on a short page a wrong line would raise it)
+  const ratios = read.map((r, i) => (r.text && ink[i] > 30 && !repeated(r.text) ? letters(r.text) / ink[i] : null)).filter((x) => x !== null).sort((a, b) => a - b);
+  const usual = ratios.length >= 3 ? ratios[Math.floor((ratios.length - 1) / 2)] : 0;
+  const inks = ink.filter((x) => x > 30).sort((a, b) => a - b), usualInk = inks[Math.floor(inks.length / 2)] || 0;
+  const much = (i, text) => (usual > 0 && letters(text) > 15 ? letters(text) / Math.max(ink[i], 1) / usual : 0);
+  // An empty line near it that has writing: where the text it took came from.
+  const emptyNear = (i) => [-3, -2, -1, 1, 2, 3].map((d) => i + d).filter((j) => read[j] && !read[j].text && ink[j] > usualInk * 0.3);
+  // Too much text: twice the usual with an empty line near it, or three times the usual (faint
+  // writing alone can make a right reading look like twice the usual).
+  const tooMuch = (i, text) => { const m = much(i, text); return m > 3 || (m > 1.8 && emptyNear(i).length > 0); };
+  const isSuspect = (i, text) => tooMuch(i, text) || repeated(text);
+  const out = new Set();
+  read.forEach((r, i) => {
+    if (!r.text || !isSuspect(i, r.text)) return;
+    out.add(i);
+    if (tooMuch(i, r.text)) for (const j of emptyNear(i)) out.add(j); // the lines it may have taken the text of
+  });
+  return { lines: [...out].sort((a, b) => a - b), isSuspect };
 }
 /**
  * Two lines next to each other read as the same words: Gemini gave one line's reading for the picture
