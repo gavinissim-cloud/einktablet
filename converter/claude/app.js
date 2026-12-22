@@ -451,7 +451,8 @@ function openWord(page, line, i, { review = false } = {}) {
     const next = setWord(page, line, at, text);
     if (review) nextUnsure(page, line, next); else closePanel();
   };
-  const form = el("form", {}, say, el("button", { className: "main", textContent: review ? "Right, next" : "Save" })); form.onsubmit = (e) => { e.preventDefault(); take(say.value); };
+  const form = el("form", {}, say, el("button", { className: "main", textContent: review ? "Right, next" : "Save" })); form.onsubmit = (e) => { e.preventDefault(); take(keepMarks(w.t, say.value)); };
+  const pick = () => { const p = wordParts(say.value); say.setSelectionRange(p.pre.length, p.pre.length + p.core.length); }; // typing replaces the word, not the comma or bracket on it
   const look = el("button", { textContent: "Look closer", onclick: () => closer() });
   const other = line.words.findIndex((x, k) => k > i && !onlyMarks(x.t));
   const acts = el("div", { className: "row acts" }, look, el("button", { textContent: "Delete word", onclick: () => take("") }),
@@ -480,12 +481,12 @@ function openWord(page, line, i, { review = false } = {}) {
     else if (e.key === "Tab" && review) { e.preventDefault(); nextUnsure(page, line, i + 1); }
     else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target === say && sel.choices.length) {
       e.preventDefault(); const l = [w.t, ...sel.choices], k = l.indexOf(say.value);
-      say.value = l[(Math.max(0, k) + (e.key === "ArrowDown" ? 1 : l.length - 1)) % l.length]; turn(); say.select();
+      say.value = l[(Math.max(0, k) + (e.key === "ArrowDown" ? 1 : l.length - 1)) % l.length]; turn(); pick();
       opts.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.t === say.value));
     }
   };
   draw(); $("panel").hidden = false; place(sel); markSelected();
-  if (keys) { say.focus({ preventScroll: true }); say.select(); }
+  if (keys) { say.focus({ preventScroll: true }); pick(); }
   (async () => { // the word, enlarged
     const canvas = await pageCanvas(page), b = canvas && wordBox(canvas, line, w.s); if (!b || state.sel !== sel) return;
     zoom.replaceChildren(cropLine(canvas, { top: line.box.top, bottom: line.box.bottom, left: Math.max(0, b.left - 6), right: Math.min(1000, b.right + 6) })); zoom.hidden = false; place(sel);

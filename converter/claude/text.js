@@ -148,7 +148,24 @@ function answerWords(text) {
     const ws = best.split(/\s+/).filter(Boolean);
     ws.forEach((t) => out.push({ t, u: 1, ...(ws.length === 1 ? { a: uniq(others).filter((o) => o !== t).slice(0, 5) } : {}) }));
   }
-  out.forEach((w, i) => { w.s = i; });
+  const words = joinLoose(out); words.forEach((w, i) => { w.s = i; });
+  return words;
+}
+/** Brackets, quotation marks and stops that stand loose between spaces, put against the word they belong to.
+ *  A dot or dash before the first word stays by itself. */
+function joinLoose(words) {
+  const out = []; let open = false, before = ""; // open: inside a quotation; before: marks waiting for their word
+  const add = (w, pre, post) => ({ ...w, t: pre + w.t + post, ...(w.a ? { a: w.a.map((x) => pre + x + post) } : {}) });
+  for (const w of words) {
+    const quote = w.t === '"', last = out.at(-1), onto = last && !onlyMarks(last.t);
+    if (/^[(\[{]+$/.test(w.t) || (quote && !open)) { before += w.t; if (quote) open = true; continue; }
+    if (!before && onto && (/^[)\]}.,:;!?]+$/.test(w.t) || quote)) { out[out.length - 1] = add(last, "", w.t); if (quote) open = false; continue; }
+    if (/^[(\[{]*"/.test(w.t) && /[^"]/.test(w.t)) open = true;
+    if (/"[)\]}.,:;!?]*$/.test(w.t) && w.t !== '"') open = false;
+    out.push(before ? add(w, before, "") : w); before = "";
+  }
+  if (/^"+$/.test(before) && out.length && !onlyMarks(out.at(-1).t)) out[out.length - 1] = add(out.at(-1), "", before); // the end of a quotation that began on another line
+  else if (before) out.push({ t: before });
   return out;
 }
 const uniq = (a) => [...new Set(a)];
@@ -158,7 +175,7 @@ function parseAnswer(text, done) {
   if (!done) rows.pop();
   const out = [];
   for (const row of rows) {
-    const m = row.replace(INVISIBLE, "").match(/^[\s*`>]*(#?)\s*(\d{1,3})(\+?)(?:\s*@\s*(\d{1,4})\s*[-–]\s*(\d{1,4}))?\s*[:.)]?\s*([RL])?(?:\s*[:|]\s*|\s+|$)(.*)$/);
+    const m = row.replace(INVISIBLE, "").match(/^[\s*`>]*(#?)\s*(\d{1,3})(\+?)(?:\s*@\s*(\d{1,4})\s*[-–]\s*(\d{1,4}))?(?:\s*[:.)|]?\s*([RL])(?:[:|]\s*|\s+\|\s*|\s+|$)|[:.)|]?(?:\s+|$))(.*)$/); // a mark after a space is the writer's own
     if (!m || (!m[1] && !m[6])) continue;
     const body = m[7].trim(), words = /^[-–—]?$/.test(body) ? [] : answerWords(body);
     if (m[3] && !words.length) continue;
@@ -198,8 +215,15 @@ function parseChoices(text, done) {
 // ---------- Corrections ----------
 /** A word without the marks around it (an abbreviation's own ' and " stay): {pre, core, post}. */
 function wordParts(t) {
-  const m = String(t).match(/^([.,:;!?()\[\]\-–"]*)(.*?)([.,:;!?()\[\]\-–"]*)$/s);
+  const m = String(t).match(/^([.,:;!?()\[\]{}\-–—"•·●▪◦…=+]*)(.*?)([.,:;!?()\[\]{}\-–—"•·●▪◦…=+]*)$/s);
   return m[2] ? { pre: m[1], core: m[2], post: m[3] } : { pre: "", core: String(t), post: "" };
+}
+/** What was typed over the word `was`, whose own marks were still standing around it: a mark typed again
+ *  isn't doubled, and another one typed in its place takes it. */
+function keepMarks(was, text) {
+  const o = wordParts(was), t = text.trim(); if (!(o.pre + o.post) || wordParts(t).core === o.core || t.length <= o.pre.length + o.post.length || !t.startsWith(o.pre) || !t.endsWith(o.post)) return text;
+  const n = wordParts(t.slice(o.pre.length, t.length - o.post.length)), one = (mine, own) => (!mine || own.includes(mine) ? own : mine);
+  return onlyMarks(n.core) ? text : one(n.pre, o.pre) + n.core + one(n.post, o.post);
 }
 /** What this writer corrected this same reading to before, most often first, with this word's own marks. */
 function pastFixes(fixes, t) {
@@ -275,10 +299,12 @@ function findPara(paras, text, where) {
   const far = (i) => Math.abs(i - where * Math.max(0, paras.length - 1)), pick = (ok) => paras.reduce((a, p, i) => (ok(p.text) && (a < 0 || far(i) < far(a)) ? i : a), -1);
   const same = pick((t) => t === text); return same >= 0 ? same : pick(whole);
 }
+/** A dot drawn before a line's first word: a new point begins there. */
+const isBullet = (t) => /^[•·●▪◦■]$/.test(t);
 /**
  * The paragraphs [{text, dir}] of pages of lines: one for each written line, or (flow) the lines joined, a
  * new paragraph starting where the handwriting shows one: a bigger space above, a line that starts further
- * in, the line before ending well short, or a wide gap left inside a line. A paragraph may go on over the page.
+ * in or with a dot before it, the line before ending well short, or a wide gap left inside a line. A paragraph may go on over the page.
  */
 function paragraphs(pages, flow) {
   pages = pages.map((lines) => lines.filter((l) => l.words?.length));
@@ -289,7 +315,7 @@ function paragraphs(pages, flow) {
     const boxed = L.filter((l) => l.box), pitch = median(boxed.slice(1).map((l, i) => l.box.top - boxed[i].box.top).filter((d) => d > 0));
     const left = edge(boxed.map((l) => ends(l).left), 0.2) ?? 0, right = edge(boxed.map((l) => ends(l).right), 0.8) ?? 1000, width = right - left || 1;
     L.forEach((l, i) => {
-      let fresh = !prev || prev.dir !== l.dir || (!i && !(prev.box && l.box));
+      let fresh = !prev || prev.dir !== l.dir || isBullet(l.words[0].t) || (!i && !(prev.box && l.box));
       if (!fresh && prev.box && l.box && prev.box !== l.box) {
         const start = l.dir === "R" ? right - ends(l).right : ends(l).left - left;
         fresh = (i && pitch && l.box.top - prev.box.top > pitch * 1.8) || start > width * 0.06 || short > 0.25;

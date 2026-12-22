@@ -88,7 +88,7 @@ async function lessons(writer, ink, room, { lang, max = 60 } = {}) {
 }
 const LESSON_PICTURES = {
   words: "words by this same writer that were misread or hard to read before, each with what it really says in blue under it. Learn this writer's letter shapes from them",
-  lines: "whole lines by this same writer that they have checked, each with what it says in blue under it. Compare the letters with them",
+  lines: "whole lines by this same writer that they have checked, each with what it says in blue under it. Compare the letters and the marks with them",
 };
 
 // ---------- What Claude is asked ----------
@@ -97,7 +97,12 @@ const RULES = {
 Use the rest of the writing to learn how this writer forms each letter, and to tell apart letters that look alike in this hand; where the strokes and the sense disagree, the strokes win.
 Never guess. Don't write the word you expect there, the wording you remember of a text that is quoted or discussed (Gemara, Rashi, Tosafos, a verse), or the rest of a familiar phrase. Check every word against the ink before you write it down: does it have as many letters as are there, a tall letter (ל) just where a stroke rises, a long one (ן ך ף ץ ק) just where a stroke goes below the line? Does the line have as many words as you give it? A word with letters the ink doesn't show is wrong, however well it suits the sentence.
 Knowing the subject, and that most words are real ones, only helps to choose between readings that fit the strokes equally well. Where you are not sure, give the reading that fits the strokes best and mark it as unsure (below). An honest doubt is useful to the writer; a made-up word is not.`,
-  marks: `Copy every mark that was written: " ' ( ) [ ] . , : ; ! ? - – = + and numbers. Add none that wasn't.
+  marks: `Copy every mark that was written, where it was written: " ' ( ) [ ] { } . , : ; ! ? • - – = + and numbers. Add none that wasn't. They are small and easily missed, so when you have a line's words, look along the line once more just for its marks, first of all at its two ends:
+- A dot, dash or number that stands before the first word comes first in the row, by itself. Write a thick dot as •
+- A bracket drawn by hand can look like a Z, a Σ, a hook or a curl standing beside a word. It is a bracket, not a letter, and not something to leave out.
+- Quotation marks around a quotation are two short ticks or dots, often high up, before its first word and after its last, which can be the end of the line or on a later line.
+- A comma or dot often hangs below the line. A stroke with a dot under it at the end of a word is !, not ו or ן.
+Write brackets and quotation marks against their word, with no space between: (שם) "כיצד" [עיין שם]. If only one of a pair was written, write only that one.
 Abbreviations are very common (רש"י, ת"ר, ד"ה, וז"ל, עכ"ל, כו"ע, קמ"ל, צ"ע, וא"כ, ע"ש, גמ', תוס', המח', וכו', ר' and thousands more). A short group of letters with a small stroke or two near its end is usually one: write it as written, with ' or ", never spelled out.`,
   unsure: `When the strokes of a word can honestly be read in more than one way, write it as ⟦best|second|third⟧: your best reading first, then up to four others, likeliest first. Every reading must fit those same strokes; not a synonym, not a guess from the sense. One word in each bracket. Do this for every word you would not bet on, and leave the words you are sure of plain.
 If a word can hardly be read at all, still give your best readings of its strokes this way.`,

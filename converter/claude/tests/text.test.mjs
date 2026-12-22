@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 const dir = new URL("..", import.meta.url).pathname, ctx = vm.createContext({ atob, TextEncoder, Blob, console });
-const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype paragraphs wordFile seferFile isGlued splitMarks joinMarks parseChoices tidyChoices confusions findPara".split(" ");
+const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype paragraphs wordFile seferFile isGlued splitMarks joinMarks parseChoices tidyChoices confusions findPara keepMarks isBullet".split(" ");
 vm.runInContext(readFileSync(dir + "word.js", "utf8").replace('"use strict";', "") + readFileSync(dir + "text.js", "utf8").replace('"use strict";', "") + `;globalThis.T={${names}}`, ctx);
 const T = Object.fromEntries(Object.entries(ctx.T)), j = (x) => JSON.parse(JSON.stringify(x));
 let n = 0; const eq = (a, b, m) => { assert.deepEqual(j(a), b, m); n++; };
@@ -15,6 +15,14 @@ eq(T.placeOrder(["He", "asks", "ממה", "נפשך", "then"], "L"), [4, 2, 3, 1,
 eq(T.placeOrder(["אמר", "see", "page", "12", "כאן"], "R"), [0, 3, 2, 1, 4], "an English phrase in a Hebrew line runs left to right");
 eq(T.placeOrder(["in", "ברכות", ":", "He"], "L"), [3, 2, 1, 0], "a mark on the English side stands to the right of the Hebrew word");
 eq(T.placeOrder(["דף", "ו:", "says"], "L"), [2, 0, 1]);
+
+// Marks at a line's two ends, and marks standing loose
+const said = (t) => T.parseAnswer("#1 R " + t, true)[0].words.map((w) => w.t).join("|");
+for (const [t, want] of [["• דבר אחד", "•|דבר|אחד"], [": דבר אחד", ":|דבר|אחד"], [". דבר", ".|דבר"], ["- דבר", "-|דבר"], ["(דבר אחד)", "(דבר|אחד)"], ["( דבר אחד )", "(דבר|אחד)"], ["[ דבר ] אחד", "[דבר]|אחד"], ["דבר ( אחד", "דבר|(אחד"], ["{דבר}", "{דבר}"],
+  ['" דבר אחד " שם', '"דבר|אחד"|שם'], ['"דבר אחד "', '"דבר|אחד"'], ['דבר אחד "', 'דבר|אחד"'], ['“דבר” ״אחד״', '"דבר"|"אחד"'], ['אמר " רש"י כאן " שם', 'אמר|"רש"י|כאן"|שם'], ["דבר , אחד !", "דבר,|אחד!"], ["דבר - אחד", "דבר|-|אחד"], ["(א) 1. דבר", "(א)|1.|דבר"], ["דבר (", "דבר|("], ["[ ⟦דבר|דבק⟧ ] אחד", "[דבר]|אחד"]]) eq(said(t), want, t);
+eq(T.parseAnswer("#1 R [ ⟦דבר|דבק⟧ ]", true)[0].words[0].a, ["[דבק]"], "the other readings carry the marks too");
+eq(T.parseAnswer("#1 R • דבר\n#2: R (שם)\n#3 | R | כן\n#4 R: לא\n#5@10-20 R : שם", true).map((r) => [r.n, r.words.map((w) => w.t).join(" ")]), [[1, "• דבר"], [2, "(שם)"], [3, "כן"], [4, "לא"], [5, ": שם"]], "the row's own signs are not writing");
+for (const [was, typed, want] of [["סוף,", "תחלה,", "תחלה,"], ["סוף,", "תחלה,,", "תחלה,"], ["סוף,", "תחלה.,", "תחלה."], ["[סוף", "[תחלה", "[תחלה"], ["[סוף", "[[תחלה", "[תחלה"], ['"סוף"', '"רש"י"', '"רש"י"'], ["סוף", "תחלה", "תחלה"], ["סוף,", "תחלה", "תחלה"], ["סוף!", "סוף!!", "סוף!!"], ["סוף,", "", ""], ["סוף,", ",", ","], ["(סוף),", "(תחלה),", "(תחלה),"], ["סוף,", "ראש תחלה,", "ראש תחלה,"], ["•", "•", "•"]]) eq(T.keepMarks(was, typed), want, `${was} ${typed}`);
 
 // Plain text for other programs, checked against the Unicode rules by hand
 eq(T.lineString(["asks", "ו:", "then"], "L"), "asks ו:\u200f then", "a mark that belongs to the Hebrew stays on its left");
