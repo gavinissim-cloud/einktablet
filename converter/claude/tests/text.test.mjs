@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 const dir = new URL("..", import.meta.url).pathname, ctx = vm.createContext({ atob, TextEncoder, Blob, console });
-const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype paragraphs wordFile seferFile isGlued splitMarks joinMarks parseChoices tidyChoices confusions findPara keepMarks isBullet".split(" ");
+const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype paragraphs wordFile seferFile isGlued splitMarks joinMarks parseChoices tidyChoices confusions findPara keepMarks isBullet evenLines columnGaps".split(" ");
 vm.runInContext(readFileSync(dir + "word.js", "utf8").replace('"use strict";', "") + readFileSync(dir + "text.js", "utf8").replace('"use strict";', "") + `;globalThis.T={${names}}`, ctx);
 const T = Object.fromEntries(Object.entries(ctx.T)), j = (x) => JSON.parse(JSON.stringify(x));
 let n = 0; const eq = (a, b, m) => { assert.deepEqual(j(a), b, m); n++; };
@@ -94,15 +94,22 @@ eq(par([{ ...wr("אמר לו", 100, 160, 835, [7]) }]), ["אמר לו"]);
 const xml = await T.wordFile("Notes", [{ text: T.lineString(["asks", "ממה", "נפשך:", "then"], "L"), dir: "L" }, { text: 'אמר רש"י', dir: "R" }]).text();
 assert(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">ממה נפשך<\/w:t>/.test(xml)); assert(xml.includes("<w:bidi/>")); assert(xml.includes("רש&quot;י")); n += 3;
 
-// Set like a sefer: the same words in the same order, the first words boxed, unread places marked
+// Set like a sefer: the same words in the same order, the first words bold, the last line in the middle, unread places marked
+const ruler = (t, { size }) => t.length * size * 4.6; // every letter as wide as the next
 const long = "אמר רבא כל מי שיש לו חצר ולא בא בה אדם מעולם אינו צריך לומר דבר לחבירו כלל וכן הדין", sf = [{ text: "ענין החצר", dir: "R" }, { text: long, dir: "R" }, { text: "אבל קצר **** כאן", dir: "R" }, { text: 'Now the word ממה נפשך: comes in a line of English that is long enough "so" <b>', dir: "L" }];
 for (const rashi of [false, true]) {
-  const z = Buffer.from(await T.seferFile(sf, { square: "AAECAwQF".repeat(20), bold: "AAECAwQF".repeat(20), rashi: "AAECAwQF".repeat(20) }, { rashi }).arrayBuffer()).toString("utf8"), body = z.slice(z.indexOf("<w:body>"), z.indexOf("</w:body>"));
-  const said = body.match(/<w:p>.*?<\/w:p>/gs).map((p) => [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)</g)].map((m) => m[1]).join("")).join(" ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').split(/\s+/).filter(Boolean).join(" ");
-  eq(said, sf.map((p) => p.text).join(" ")); eq((body.match(/<w:framePr /g) || []).length, 2); eq((body.match(/w:highlight/g) || []).length, 1);
-  assert(body.includes('<w:cols w:num="2"')); assert(z.includes("Noto Rashi Hebrew") === rashi); assert(z.includes("hebrew1")); n += 3;
+  const z = Buffer.from(await T.seferFile(sf, { square: "AAECAwQF".repeat(20), bold: "AAECAwQF".repeat(20), rashi: "AAECAwQF".repeat(20) }, ruler, { rashi }).arrayBuffer()).toString("utf8"), body = z.slice(z.indexOf("<w:body>"), z.indexOf("</w:body>"));
+  const said = body.match(/<w:p>.*?<\/w:p>/gs).map((p) => [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)<|<w:(?:br|tab)\/>/g)].map((m) => m[1] ?? " ").join("")).join(" ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').split(/\s+/).filter(Boolean).join(" ");
+  eq(said, sf.map((p) => p.text).join(" ")); eq([body.includes("framePr"), (body.match(/w:rStyle w:val="Opening"/g) || []).length], [false, 3]); eq((body.match(/w:highlight/g) || []).length, 1);
+  assert(body.includes('<w:cols w:num="2"')); assert(z.includes("Noto Rashi Hebrew") === rashi); n += 2;
+  const [, first] = body.match(/<w:p>.*?<\/w:p>/gs), lines = first.split("<w:br/>"); assert(lines.length > 2 && lines.every((l) => /<w:t/.test(l)) && /^<\/w:r><w:r><w:tab\/>/.test(lines[1]) && lines.at(-1).includes("<w:tab/>")); n++; // the second line is set in, the last begins in the middle
 }
-assert(!(await T.seferFile([{ text: long, dir: "R" }], null).text()).includes("embedRegular")); n++; // no letters at hand, no heading: still a file
+assert(!(await T.seferFile([{ text: long, dir: "R" }], null, ruler).text()).includes("embedRegular")); n++; // no letters at hand, no heading: still a file
+
+// Lines shared out: each fits, the first two are shorter, and the evenest way is taken
+const cut = T.evenLines(Array(20).fill(100), 20, (k) => (k < 2 ? 500 : 720)); eq(cut, [0, 4, 8, 14]); eq(T.evenLines([100, 900], 20, () => 700), null, "a word wider than the column"); eq(T.evenLines([100], 20, () => 700), [0]);
+// Columns: a full page's gaps fill it to the foot, the last page keeps the plain gap, and no line stands alone
+eq(T.columnGaps([4, 5, 4, 5, 4, 5], { lines: 10, line: 100, gap: 30 }), [92, 30, 92, 30, 30, 30]); eq(T.columnGaps([3], { lines: 10, line: 100, gap: 30 }), [30]);
 
 // Marks beside a phrase in the other language stand where the writer puts them
 const split = (t, d = "L") => T.splitMarks(T.answerWords(t), d).map((w) => w.t).join("|");
@@ -131,7 +138,8 @@ for (const t of ['he is פטור. [so', 'case [עיין תוס\' דף ו.]. we',
 assert(T.lineString(["more", "טפח", "-", 'ע"ש', ".", "The"], "L").includes("\u200e-\u200e")); n++;
 
 // Choices for many words
-eq(T.parseChoices("3.2 אחר|אחד|אחז\n3.4! דף | רב\nnothing\n#3.5: a|b\n4.1 ש", false), [{ n: 3, i: 2, wrong: false, list: ["אחר", "אחד", "אחז"] }, { n: 3, i: 4, wrong: true, list: ["דף", "רב"] }, { n: 3, i: 5, wrong: false, list: ["a", "b"] }]);
+eq(T.parseChoices("3 אחר|אחד|אחז\n4! דף | רב\nnothing\n#5: a|b\n6. -\n7 ש", false), [{ n: 3, sure: false, list: ["אחר", "אחד", "אחז"] }, { n: 4, sure: true, list: ["דף", "רב"] }, { n: 5, sure: false, list: ["a", "b"] }, { n: 6, sure: false, list: [] }]);
+eq([T.tidyChoices("לא", ["האיסור"]), T.tidyChoices("לא,", ["האיסור", "לא"], true)], [[], ["האיסור,"]], "read from the ink alone: a word of another length may be the right one");
 eq(T.tidyChoices('"אחר,', ["אחד", '"אחד"', "אחר", "אחז.", "", "משהו אחר לגמרי וארוך", "'"]).slice(0, 1), ['"אחד,']);
 eq(T.tidyChoices("אחר", ["אחר.", "אחד", "אחד", "אחז", "."]), ["אחד", "אחז"]);
 eq(T.tidyChoices(".", ["אחד"]), []);

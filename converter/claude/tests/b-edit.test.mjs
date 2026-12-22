@@ -9,12 +9,13 @@ const standing = (page, n) => page.evaluate((n) => [...document.querySelectorAll
   const { page, errors } = await open(); errs.push(errors);
   await answers(page, [["R", "אמר ⟦רבא|רבה|רבי⟧ בר רב ⟦הונא|הוני⟧"], ["R", "לא שנו אלא ⟦בשומן|בשומו⟧"], ["R", "אבל שומן אחר מותר"], ["R", "כך אמר שומן גדול"]], "שומן\nשומר\nגמ'\nשומן׳\nזומן");
   await page.evaluate(() => { const f = T.five; T.five = (w) => (w === "שומן" ? ["שומר"] : f(w)); });
+  await page.evaluate(() => { const plain = T.five; T.five = (w) => ({ "רבא": ["רבא", "רבי", "דבא", "רכא", "רנא", "רכז"], "הונא": ["הוני", "הונא", "הוכא", "חונא", "הינא", "הזנא"] }[w] || plain(w)); });
   await upload(page, await drawn(page, lines)); await settled(page); await chosen(page);
   check(await page.evaluate(() => T.of("five").length === 1 && docPages(state.doc)[0].lines.flatMap((l) => l.words).every((w) => w.t === "שומן" ? w.a.length === 1 : w.a.length >= 5 && !w.a.includes(w.t) && new Set(w.a).size === w.a.length)), "every word has five other readings ready");
   await word(page, "מותר").click(); check(await page.locator(".opts button").count() === 5 && await page.evaluate(() => T.of("word").length) === 0, "a clicked word shows them at once"); await page.waitForTimeout(400); check(await page.evaluate(() => T.of("word").length) === 0, "without asking again"); await page.keyboard.press("Escape");
   check(await page.locator("#next").textContent() === "Check 3 words" && await page.locator(".w.u").count() === 3, "three unsure words");
   await page.click("#next");
-  check(await page.inputValue("#say") === "רבא" && (await page.locator(".opts button").allTextContents()).join().startsWith("רבה,רבי,") && await page.locator(".opts button").count() === 5, "the first word with Claude's other readings");
+  check(await page.inputValue("#say") === "רבא" && (await page.locator(".opts button").allTextContents()).join().startsWith("רבי,דבא,רבה,") && await page.locator(".opts button").count() === 5, "the first word: what its ink was read as by itself comes first, then what Claude doubted when it read the line");
   check(await page.evaluate(() => document.activeElement.id === "say" && document.querySelectorAll(".strip i").length) === 1, "framed in the handwriting, ready to type");
   await page.keyboard.press("Enter");
   check(await page.inputValue("#say") === "הונא" && (await texts(page))[0] === lines[0], "Enter keeps the word and goes on");
@@ -26,11 +27,11 @@ const standing = (page, n) => page.evaluate((n) => [...document.querySelectorAll
   // clicking a word that is not highlighted
   await word(page, "שומן").click(); check(await page.locator(".opts button").count() === 1, "a word with fewer than five"); await page.waitForFunction(() => document.querySelectorAll(".opts button").length > 3);
   check((await page.locator(".opts button").allTextContents()).join() === "שומר,גמ',שומן',זומן", "a clicked word gets real readings", (await page.locator(".opts button").allTextContents()).join());
-  const ask = await page.evaluate(() => ({ p: T.of("word")[0].prompt, n: T.of("word")[0].images.length })); check(ask.n >= 3 && ask.n <= 8 && ask.p.includes("אבל [שומן] אחר מותר"), "asked with its line and place, and the words corrected so far", ask.n + ask.p);
+  const ask = await page.evaluate(() => ({ p: T.of("word")[0].prompt, n: T.of("word")[0].images.length })); check(ask.n === 2 && !/שומן|אחר מותר|אבל/.test(ask.p), "asked by its picture alone, with words that show the hand; Claude is told neither the reading nor the sentence", ask.n + ask.p);
   await page.locator(".opts button", { hasText: "גמ'" }).click(); await page.waitForTimeout(150);
   check((await texts(page))[2] === "אבל גמ' אחר מותר" && (await texts(page))[3] === "כך אמר שומן גדול", "only that word changes");
   check(await page.locator(".w.u").count() === 1 && await page.locator("#next").textContent() === "Check 1 word", "nothing else gets highlighted");
-  await word(page, "שומן").click(); check((await page.locator(".opts button").first().textContent()) === "גמ'your correction", "the correction is offered first at the same reading", await page.locator(".opts").textContent());
+  await word(page, "שומן").click(); check((await page.locator(".opts button").allTextContents()).slice(0, 2).includes("גמ'your correction"), "the correction is offered near the top at the same reading", await page.locator(".opts").textContent());
   await page.waitForFunction(() => T.of("word").length === 2); await page.waitForTimeout(100); const five = await page.locator(".opts button").count(); check(five <= 5 && five >= 3, "never more than five choices"); await page.keyboard.press("Escape");
   await word(page, "גמ'").click(); check((await page.locator(".opts button").first().textContent()) === "שומן", "the first reading can be taken back"); await page.keyboard.press("Escape");
   // typing: several words, nothing, a mark
@@ -80,7 +81,7 @@ const standing = (page, n) => page.evaluate((n) => [...document.querySelectorAll
   await answers(page, [["L", "He asks ממה ⟦נפשך|נפשו⟧ if so"], ["L", "in ברכות דף ו: it says"], ["R", "אמר רבא see page 12 שם"], ["L", "in ברכות : it ⟦says|said⟧"]], "ממה\nמנה");
   await upload(page, await drawn(page, lines)); await settled(page); await chosen(page);
   check(await page.evaluate(() => { const w = docPages(state.doc)[0].lines.flatMap((l) => l.words).filter((x) => !onlyMarks(x.t)); return w.every((x) => hasHebrew(x.t) || x.u ? x.a?.length >= 5 : !x.a); }), "Hebrew and doubtful words have five; plain English ones wait for a click");
-  await word(page, "asks").click(); await page.waitForFunction(() => T.of("word").length === 1); await page.waitForTimeout(150); check(await page.evaluate(() => docPages(state.doc)[0].lines[0].words[1].k === 2 && /was read as "asks"/.test(T.of("word")[0].prompt)), "and get theirs then"); await page.keyboard.press("Escape");
+  await word(page, "asks").click(); await page.waitForFunction(() => T.of("word").length === 1); await page.waitForTimeout(150); check(await page.evaluate(() => docPages(state.doc)[0].lines[0].words[1].k === INK_CLOSE && !T.of("word")[0].prompt.includes("asks")), "and get theirs then"); await page.keyboard.press("Escape");
   check(await page.evaluate(() => /mixes English and Hebrew/.test(T.calls[0].prompt)), "asked as a mixed page");
   check(await standing(page, 0) === "He asks נפשך ממה if so", "a Hebrew phrase stands as written", await standing(page, 0));
   check(await standing(page, 1) === "in ו: דף ברכות it says", "דף ו: too", await standing(page, 1));

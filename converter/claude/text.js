@@ -190,24 +190,25 @@ function parseReadings(text) {
 }
 
 /** Other readings for the word `t`, fit to be offered: each with the word's own marks around it, no
- *  repeats, nothing of a quite different length. */
-function tidyChoices(t, list) {
+ *  repeats. Nothing of a quite different length, unless they were read from the ink alone (free): then the
+ *  reading before may be what has the wrong length. */
+function tidyChoices(t, list, free = false) {
   const own = wordParts(t), seen = new Set([own.core]), size = [...own.core].length, out = [];
   if (onlyMarks(own.core)) return out;
   for (const x of list) {
     const c = wordParts(x.replace(/\s+/g, " ").trim()).core;
-    if (!c || onlyMarks(c) || seen.has(c) || c.split(" ").length > 2 || Math.abs([...c].length - size) > Math.max(2, Math.ceil(size / 2))) continue;
+    if (!c || onlyMarks(c) || seen.has(c) || c.split(" ").length > 2 || (!free && Math.abs([...c].length - size) > Math.max(2, Math.ceil(size / 2)))) continue;
     seen.add(c); out.push(own.pre + c + own.post);
   }
   return out;
 }
-/** The finished rows of an answer with choices for many words: [{n: line, i: word, wrong, list}]. */
+/** The finished rows of an answer with choices for many words: [{n: its number, sure: no doubt about the first, list}]. */
 function parseChoices(text, done) {
   const rows = text.split("\n"), out = []; if (!done) rows.pop();
   for (const row of rows) {
-    const m = row.replace(INVISIBLE, "").match(/^[\s*`>#-]*(\d{1,3})\.(\d{1,3})\s*(!?)\s*[:)]?\s+(.*)$/); if (!m) continue;
-    const list = m[4].replace(/[`*⟦⟧]/g, "").replace(/[\u201c\u201d\u201e\u05f4]/g, '"').replace(/[\u2018\u2019\u05f3]/g, "'").split("|").map((x) => x.trim()).filter(Boolean);
-    if (list.length) out.push({ n: +m[1], i: +m[2], wrong: !!m[3], list });
+    const m = row.replace(INVISIBLE, "").match(/^[\s*`>#]*(\d{1,3})\s*(!?)\s*[:.)]?\s+(.*)$/); if (!m) continue;
+    const list = m[3].replace(/[`*⟦⟧]/g, "").replace(/[\u201c\u201d\u201e\u05f4]/g, '"').replace(/[\u2018\u2019\u05f3]/g, "'").split("|").map((x) => x.trim()).filter((x) => x && !onlyMarks(x));
+    out.push({ n: +m[1], sure: !!m[2] && list.length > 0, list }); // no list: nothing there that can be a word
   }
   return out;
 }

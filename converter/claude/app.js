@@ -192,9 +192,15 @@ async function readLineAgain(page, line) {
 // quietly, and writes down what else each could be. Any other word gets its choices when it is clicked.
 const choosing = new Map(); // page id -> its AbortController
 let choicesOff = false; // the plan's limit was reached, or the connection broke: not again by itself
-const wantsChoices = (w) => !w.k && !w.ok && !onlyMarks(w.t) && (isUnsure(w) || hasHebrew(w.t));
-/** Put other readings on a word, the ones it had first. k: 1 from the page's round, 2 after a close look. */
-function giveChoices(w, list, k) { w.a = tidyChoices(w.t, k === 2 ? [...list, ...(w.a || [])] : [...(w.a || []), ...list]).slice(0, 7); w.k = k; }
+const INK_ROUND = 3, INK_CLOSE = 4; // w.k: where a word's choices are from (1 and 2: from before they were read from the ink alone)
+const wantsChoices = (w) => !(w.k >= INK_ROUND) && !w.ok && !onlyMarks(w.t) && (isUnsure(w) || hasHebrew(w.t));
+/** Put other readings on a word, those read from its ink alone first. k: INK_ROUND, the page's round; INK_CLOSE, a close look. */
+function giveChoices(w, list, k) {
+  const ink = tidyChoices(w.t, list, true), had = w.k && w.k < INK_ROUND ? [] : tidyChoices(w.t, w.a || [], w.k === INK_ROUND); // had: Claude's doubts when it read the line, or the round's
+  w.a = uniq(k === INK_CLOSE ? [...ink, ...had] : [...ink.slice(0, 2), ...had.slice(0, 1), ...ink.slice(2, 4), ...had.slice(1), ...ink.slice(4)]).slice(0, 7); w.k = k;
+}
+/** Two readings with the same letters, whatever marks they have. */
+const sameWord = (a, b) => a.replace(/[^\p{L}\p{N}]/gu, "") === b.replace(/[^\p{L}\p{N}]/gu, "");
 let choiceList = [], choiceRun = false; // one page after the other
 async function getChoices(page, first) {
   if (choicesOff || choosing.has(page.id) || choiceList.includes(page)) return;
@@ -203,9 +209,11 @@ async function getChoices(page, first) {
   while (choiceList.length && !choicesOff) await pageChoices(choiceList.shift());
   choiceRun = false; choiceList = [];
 }
+/** The page's lines that were read, as readChoices and readWord want them. */
+const readLinesOf = (page) => page.lines.map((l, i) => ({ n: i + 1, id: l.id, box: l.box, ai: l.ai, dir: l.dir, words: l.words.map((w) => w.t), s: l.words.map((w) => w.s), sure: l.words.map((w) => !isUnsure(w)), ask: l.words.map(wantsChoices), st: l.st })).filter((l) => l.box && l.ai?.length && l.st === "done");
 async function pageChoices(page) {
   if (page.status === "reading" || pages.get(page.id) !== page) return;
-  const asked = page.lines.map((l, i) => ({ n: i + 1, id: l.id, box: l.box, words: l.words.map((w) => w.t), ask: l.words.map(wantsChoices), st: l.st })).filter((l) => l.box && l.st === "done" && l.ask.some(Boolean));
+  const asked = readLinesOf(page).filter((l) => l.ask.some(Boolean));
   if (!asked.length) return;
   const ctl = new AbortController(), byN = new Map(asked.map((l) => [l.n, l])); choosing.set(page.id, ctl);
   let got = 0;
@@ -214,10 +222,11 @@ async function pageChoices(page) {
     renderPage(page);
     await readChoices(canvas, asked, {
       lang: langOf(page), writer: writerOf(docOf(page)), signal: ctl.signal,
-      onWord: ({ n, i, list, wrong }) => { // the line may have been changed meanwhile: only the very word that was asked about
-        const q = byN.get(n), line = page.lines.find((l) => l.id === q.id), w = line?.words[i]; if (!w || w.t !== q.words[i] || w.k || ctl.signal.aborted) return;
-        giveChoices(w, list, 1); got++;
-        if (wrong && !w.ok && !w.u && w.a.length) { w.u = 1; renderPageSoon(page); } // on second thoughts it looks like another word: to be checked
+      onWord: ({ n, i, list, sure }) => { // the line may have been changed meanwhile: only the very word that was asked about
+        const q = byN.get(n), line = page.lines.find((l) => l.id === q.id), w = line?.words[i]; if (!w || w.t !== q.words[i] || w.k >= INK_ROUND || w.ok || ctl.signal.aborted) return;
+        const beside = [-2, -1, 1, 2].some((d) => q.words[i + d] && list[0] && sameWord(q.words[i + d], list[0])) && !sameWord(w.t, list[0]); // the cut was off: that is the word next to it
+        giveChoices(w, beside ? [] : list, INK_ROUND); got++;
+        if (sure && !beside && !w.u && w.a.length && !list.some((x) => sameWord(x, w.t))) { w.u = 1; renderPageSoon(page); } // the ink clearly says something else: to be checked
         if (state.sel?.word === w) state.sel.fresh?.();
       },
       onPart: () => store.save(page),
@@ -429,8 +438,8 @@ async function keepLine(page, line) {
 /** The choices for a word: Claude's other readings of it, what this person corrected the same reading to before,
  *  and (alike) what other words on the page say whose ink looks like this one's. */
 function choicesFor(w, alike = []) {
-  const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.a || []).filter((x) => x && x !== w.t && !onlyMarks(x) && !isStarred(x));
-  const said = readings.map((t) => ({ t })), all = [...past.map((t) => ({ t, past: true })), ...said.slice(0, 2), ...alike.map((t) => ({ t, alike: true })), ...said.slice(2)], seen = new Set([w.t]);
+  const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.k && w.k < INK_ROUND ? (w.c ? w.a.slice(0, 1) : []) : w.a || []).filter((x) => x && x !== w.t && !onlyMarks(x) && !isStarred(x));
+  const said = readings.map((t) => ({ t })), all = [...said.slice(0, 1), ...past.map((t) => ({ t, past: true })), ...said.slice(1, 3), ...alike.map((t) => ({ t, alike: true })), ...said.slice(3)], seen = new Set([w.t]);
   return all.filter((o) => !seen.has(o.t) && seen.add(o.t)).slice(0, 5);
 }
 
@@ -461,8 +470,8 @@ function openWord(page, line, i, { review = false } = {}) {
   const draw = () => {
     const list = choicesFor(w, lookAlikes(page.lines, line, w)); sel.choices = list.map((o) => o.t);
     opts.replaceChildren(...list.map((o) => { const b = el("button", { type: "button", onclick: () => take(o.t) }, el("bdi", { textContent: o.t }), o.past || o.alike ? el("small", { textContent: o.past ? "your correction" : "looks like one on this page" }) : null); b.dataset.t = o.t; return b; }),
-      ...(busy ? [el("p", { textContent: list.length ? "Getting more choices…" : "Claude is looking closely at this word…" })] : sel.err ? [el("p", { textContent: sel.err })] : list.length || w.k !== 2 ? [] : [el("p", { textContent: "Claude sees no other reading of these strokes." })]));
-    look.hidden = busy || !line.box || w.k === 2 || onlyMarks(w.t);
+      ...(busy ? [el("p", { textContent: list.length ? "Getting more choices…" : "Claude is looking closely at this word…" })] : sel.err ? [el("p", { textContent: sel.err })] : list.length || w.k !== INK_CLOSE ? [] : [el("p", { textContent: "Claude sees no other reading of these strokes." })]));
+    look.hidden = busy || !line.box || w.k === INK_CLOSE || onlyMarks(w.t);
   };
   sel.fresh = () => { draw(); place(sel); }; // choices came from the page's round
   /** Ask Claude for more readings of just this word. */
@@ -470,8 +479,8 @@ function openWord(page, line, i, { review = false } = {}) {
     if (busy) return; busy = true; sel.err = ""; draw();
     try {
       const canvas = await pageCanvas(page), box = canvas && wordBox(canvas, line, w.s); if (!box) throw { code: "none" };
-      const wr = writerOf(docOf(page)), got = await readWord(canvas, line, i, box, { lang: langOf(page), writer: wr, ink: inkOf(wr), signal: sel.ctl.signal });
-      giveChoices(w, got, 2); store.save(page);
+      const got = await readWord(canvas, line, box, { lang: langOf(page), writer: writerOf(docOf(page)), lines: readLinesOf(page), signal: sel.ctl.signal });
+      giveChoices(w, got, INK_CLOSE); store.save(page);
     } catch (e) { sel.err = e?.code === "none" ? "This word couldn't be found in the picture. Type it here." : e?.code === "cancelled" ? "" : errorText(e); }
     busy = false; if (state.sel === sel) { draw(); place(sel); }
   };
@@ -492,7 +501,7 @@ function openWord(page, line, i, { review = false } = {}) {
     zoom.replaceChildren(cropLine(canvas, { top: line.box.top, bottom: line.box.bottom, left: Math.max(0, b.left - 6), right: Math.min(1000, b.right + 6) })); zoom.hidden = false; place(sel);
   })();
   // Fewer than five choices ready: get them now, after a moment (someone may just be passing by).
-  if (choicesFor(w).length < 5 && w.k !== 2 && line.box && !onlyMarks(w.t)) { busy = true; draw(); setTimeout(() => { busy = false; if (state.sel !== sel) return; if (choicesFor(w).length < 5) closer(); else sel.fresh(); }, review ? 700 : 250); }
+  if (choicesFor(w).length < 5 && w.k !== INK_CLOSE && line.box && !onlyMarks(w.t)) { busy = true; draw(); setTimeout(() => { busy = false; if (state.sel !== sel) return; if (choicesFor(w).length < 5) closer(); else sel.fresh(); }, review ? 700 : 250); }
   if (!lookOf(line, w.s) && line.box && page.status === "done") study(page).then(() => { if (state.sel === sel && !sel.done && lookAlikes(page.lines, line, w).length) sel.fresh(); });
   if (!state.reading) getChoices(page, true); // a page read earlier, or whose round was cut short
 }
@@ -643,10 +652,12 @@ async function saveFile(name, data) {
 }
 $("word").onclick = () => { settle(); saveFile(fileName() + ".docx", wordFile("", paras(state.doc))); };
 /** The same words set like a page of a sefer, always in paragraphs. The letters come along in the file. */
+let seferRulers = null;
 $("sefer").onclick = async () => {
   settle(); const doc = state.doc, name = fileName(), list = doc.final?.paras || autoParas(doc, true);
   const fonts = await import(new URL("sefer-font.js", document.baseURI).href).catch(() => null);
-  saveFile(name + ".docx", seferFile(list, fonts && { square: fonts.square, bold: fonts.bold, rashi: fonts.rashi }, { rashi: $("letters").value === "rashi" }));
+  const kinds = fonts && { square: fonts.square, bold: fonts.bold, rashi: fonts.rashi }; seferRulers ||= seferRuler(kinds);
+  saveFile(name + ".docx", seferFile(list, kinds, await seferRulers, { rashi: $("letters").value === "rashi" }));
 };
 $("letters").value = remember("hw-letters") === "rashi" ? "rashi" : "square";
 $("letters").onchange = () => remember("hw-letters", $("letters").value);
@@ -701,7 +712,7 @@ function upgrade(p) {
   for (const l of p.lines) {
     const first = l.words.find((w) => hasHebrew(w.t) || hasLatin(w.t));
     if (most && l.dir === "R" && first && hasLatin(first.t)) l.dir = "L"; // an English sentence shown from right to left
-    l.words = splitMarks(l.words, l.dir); for (const w of l.words) if (w.k) w.k = w.a?.length >= 5 ? 1 : 0;
+    l.words = splitMarks(l.words, l.dir); for (const w of l.words) if (w.k) w.k = w.a?.length >= 5 ? w.k : 0;
   }
 }
 /** Pages that were being read when the page was closed wait for "Continue reading". */

@@ -74,10 +74,12 @@ export const upload = (page, buffer, name = "notes.png", mimeType = "image/png")
 export const answers = (page, rows, word = "") => page.evaluate(({ rows, word }) => {
   T.rows = rows;
   T.five ||= (w) => [..."אבגדהו"].map((x) => [...w.replace(/[^\p{L}]/gu, "")].slice(0, -1).join("") + x).filter((x) => x !== w).slice(0, 5);
+  // The words are asked about by picture only: what is on the sheet is noted here as it is made.
+  if (!T.cells) { T.cells = []; const make = wordSheets; wordSheets = (page, cells, max) => { T.cells = cells; const s = make(page, cells, max); T.sheets = s.length; return s; }; }
   T.kind = (p) => (p.startsWith("One handwritten word") ? "word" : p.startsWith("The numbered words") ? "five" : "read");
   T.of = (k) => T.calls.filter((c) => T.kind(c.prompt) === k);
   T.answer = async (p) => { if (T.kind(p) === "word") return word;
-    if (T.kind(p) === "five") return [...p.split("in the order they are read").at(-1).split("in front of each word").at(-1).matchAll(/(\d+\.\d+)=(\S+)/g)].map((m) => `${m[1]}${T.wrong?.includes(m[2]) ? "!" : ""} ${T.five(m[2]).join("|")}`).join("\n") + "\n"; const m = p.match(/nothing else: lines? (\d+)(?: to (\d+))?\./); let o = ""; for (let i = +m[1]; i <= +(m[2] || m[1]); i++) if (T.rows[i - 1]) o += `#${i} ${T.rows[i - 1][0]} ${T.rows[i - 1][1]}\n`; return o; };
+    if (T.kind(p) === "five") return T.cells.map((c) => `${c.n}${T.wrong?.includes(c.t) ? "!" : ""} ${T.five(c.t).join("|")}`).join("\n") + "\n"; const m = p.match(/nothing else: lines? (\d+)(?: to (\d+))?\./); let o = ""; for (let i = +m[1]; i <= +(m[2] || m[1]); i++) if (T.rows[i - 1]) o += `#${i} ${T.rows[i - 1][0]} ${T.rows[i - 1][1]}\n`; return o; };
 }, { rows, word });
 export const settled = (page, n = 1) => page.waitForFunction((n) => typeof docs !== "undefined" && state.doc && state.doc.pages.length >= n && !state.reading && docPages(state.doc).every((p) => p.status === "done"), n, { timeout: 30000 });
 /** The page's quiet round of choices is over too. */
