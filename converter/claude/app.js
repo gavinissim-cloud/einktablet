@@ -138,7 +138,7 @@ async function readPage(doc, page, only, signal, halt) {
   const waiting = () => (only || page.lines).filter((l) => l.st === "wait");
   const once = async () => {
     const todo = waiting(), first = page.lines.slice(), at = new Map(todo.map((l) => [first.indexOf(l) + 1, l])), had = new Map(), under = new Map(), found = page.noLines && !only;
-    const kept = only ? only.flatMap((l) => (l.old || []).filter((w) => w.ok).map((w) => w.t)) : [];
+    const kept = only ? only.flatMap((l) => (l.old || []).filter((w) => w.ok && !isStarred(w.t)).map((w) => w.t)) : [];
     const asRead = (r, box) => {
       const dir = doc.lang === "mix" ? lineWay(canvas, box, r.words, r.dir) : r.dir, words = lastIsFirst(canvas, box, r.words.map((w) => w.t), dir) ? [r.words.at(-1), ...r.words.slice(0, -1)] : r.words;
       return { dir, words: splitMarks(words.map((w, s) => ({ ...w, s })), dir), ai: words.map((w) => w.t) };
@@ -403,7 +403,8 @@ async function learn(page, line, s, from, to) {
 /** A picture of a word that was misread or hard to read, with what it says: Claude is shown these before
  *  it reads this person's next page. */
 async function keepSample(page, line, s, from, to) {
-  const wr = writerOf(docOf(page)), canvas = await pageCanvas(page), b = canvas && wordBox(canvas, line, s), t = wordParts(to).core; if (!wr || !b || onlyMarks(t) || isBlank(from + to)) return;
+  if (isStarred(from) || isStarred(to)) return;
+  const wr = writerOf(docOf(page)), canvas = await pageCanvas(page), b = canvas && wordBox(canvas, line, s), t = wordParts(to).core; if (!wr || !b || onlyMarks(t)) return;
   if (from !== to && !wr.fixes[from]?.some((f) => f.to === t)) return; // undone meanwhile
   const c = cleanPicture(cropLine(canvas, { top: line.box.top, bottom: line.box.bottom, left: b.left, right: b.right }, 72)); if (c.width >= 500) return;
   const was = wordParts(from).core, list = [{ t, from: was, img: c.toDataURL("image/jpeg", 0.7) }, ...wr.samples.filter((x) => x.t !== t || x.from !== was)];
@@ -413,7 +414,11 @@ async function keepSample(page, line, s, from, to) {
 }
 /** A line whose doubtful or wrong words are all settled is kept, with its picture, as a sample of this hand. */
 async function keepLine(page, line) {
-  const wr = writerOf(docOf(page)); if (!wr || !line.box || line.words.length < 3 || line.words.some((w) => isBlank(w.t)) || !line.words.some((w) => w.ok) || line.words.some(isUnsure)) return;
+  if (line.words.some((w) => isStarred(w.t))) { // part of it couldn't be read: no sample, nor what was kept of it before
+    const k = inkOf(writerOf(docOf(page))); if (k?.lines.some((l) => l.id === line.id)) { k.lines = k.lines.filter((l) => l.id !== line.id); store.save(k); }
+    return;
+  }
+  const wr = writerOf(docOf(page)); if (!wr || !line.box || line.words.length < 3 || !line.words.some((w) => w.ok) || line.words.some(isUnsure)) return;
   const canvas = await pageCanvas(page); if (!canvas || current(page, line) !== line) return;
   const cut = cleanPicture(cropLine(canvas, line.box)), k = Math.min(1, 1100 / cut.width, 64 / cut.height), c = el("canvas", { width: Math.round(cut.width * k), height: Math.round(cut.height * k) });
   const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(cut, 0, 0, c.width, c.height);
@@ -424,7 +429,7 @@ async function keepLine(page, line) {
 /** The choices for a word: Claude's other readings of it, what this person corrected the same reading to before,
  *  and (alike) what other words on the page say whose ink looks like this one's. */
 function choicesFor(w, alike = []) {
-  const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.a || []).filter((x) => x && x !== w.t && !onlyMarks(x) && !isBlank(x));
+  const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.a || []).filter((x) => x && x !== w.t && !onlyMarks(x) && !isStarred(x));
   const said = readings.map((t) => ({ t })), all = [...past.map((t) => ({ t, past: true })), ...said.slice(0, 2), ...alike.map((t) => ({ t, alike: true })), ...said.slice(2)], seen = new Set([w.t]);
   return all.filter((o) => !seen.has(o.t) && seen.add(o.t)).slice(0, 5);
 }

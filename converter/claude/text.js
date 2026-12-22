@@ -10,8 +10,9 @@ const hasLatin = (t) => /[A-Za-z\u00c0-\u024f]/.test(t);
 const LRM = "\u200e", RLM = "\u200f";
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const onlyMarks = (t) => !/[\p{L}\p{N}]/u.test(t);
-/** Stars or question marks typed where a word couldn't be made out: nothing to learn from, or to offer. */
-const isBlank = (t) => /\*|\?\?|_{2}/.test(t);
+
+/** A star (or ??) in a word is the person's own note that they couldn't read it: nothing is learned from such a word. */
+const isStarred = (t) => /[*\uff0a\u2605\u2606\u2731]|\?\?/.test(t || "");
 
 const BREAKS = /^[.,:;!?()\[\]{}"'\-–—]+$/;
 /** Each word's way, "R" or "L": by its letters; a number goes with the letters before it; marks
@@ -203,12 +204,13 @@ function wordParts(t) {
 /** What this writer corrected this same reading to before, most often first, with this word's own marks. */
 function pastFixes(fixes, t) {
   const p = wordParts(t), list = fixes && Object.hasOwn(fixes, p.core) ? fixes[p.core] : [];
-  return [...list].filter((f) => !isBlank(f.to)).sort((a, b) => b.n - a.n || b.at - a.at).map((f) => p.pre + f.to + p.post);
+  return list.filter((f) => !isStarred(p.core + f.to)).sort((a, b) => b.n - a.n || b.at - a.at).map((f) => p.pre + f.to + p.post);
 }
 /** Remember that `from` was really `to`. Returns the pair kept, or null when there's nothing to learn. */
 function learnFix(fixes, from, to, now) {
+  if (isStarred(from) || isStarred(to)) return null;
   const a = wordParts(from), b = wordParts(to);
-  if (!a.core || !b.core || a.core === b.core || isBlank(from) || isBlank(to) || /\s/.test(b.core) || onlyMarks(a.core) || onlyMarks(b.core)) return null;
+  if (!a.core || !b.core || a.core === b.core || /\s/.test(b.core) || onlyMarks(a.core) || onlyMarks(b.core)) return null;
   const list = Object.hasOwn(fixes, a.core) ? fixes[a.core] : (fixes[a.core] = []);
   const had = list.find((f) => f.to === b.core);
   if (had) { had.n++; had.at = now; } else list.push({ to: b.core, n: 1, at: now });
@@ -218,7 +220,7 @@ function learnFix(fixes, from, to, now) {
 }
 /** The newest `max` corrections as [from, to]. */
 function recentFixes(fixes, max) {
-  return Object.entries(fixes || {}).flatMap(([from, l]) => l.map((f) => [from, f.to, f.at])).filter(([a, b]) => !isBlank(a + b)).sort((a, b) => b[2] - a[2]).slice(0, max).map(([a, b]) => [a, b]);
+  return Object.entries(fixes || {}).flatMap(([from, l]) => l.filter((f) => !isStarred(from + f.to)).map((f) => [from, f.to, f.at])).sort((a, b) => b[2] - a[2]).slice(0, max).map(([a, b]) => [a, b]);
 }
 
 /** Which letters were mistaken for which in this hand, from all its corrections, most often first:
@@ -226,7 +228,7 @@ function recentFixes(fixes, max) {
 function confusions(fixes, max = 14) {
   const count = new Map();
   for (const [from, list] of Object.entries(fixes || {})) for (const f of list) {
-    if (isBlank(from + f.to)) continue;
+    if (isStarred(from + f.to)) continue;
     const a = [...from], b = [...f.to], D = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i && j ? 0 : i + j)));
     for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) D[i][j] = Math.min(D[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), D[i - 1][j] + 1, D[i][j - 1] + 1);
     if (D[a.length][b.length] > Math.max(1, Math.max(a.length, b.length) / 2)) continue; // another word altogether

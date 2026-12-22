@@ -66,7 +66,7 @@ function seferFile(paras, fonts, { rashi = false } = {}) {
   const size = (n) => `<w:sz w:val="${n}"/><w:szCs w:val="${n}"/>`, letters = (f, cs = f) => `<w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:eastAsia="${f}" w:cs="${cs}"/>`, LINE = 320; // twentieths of a point
   const space = (dir) => `<w:r><w:rPr>${dir === "R" ? "<w:rtl/>" : ""}</w:rPr><w:t xml:space="preserve"> </w:t></w:r>`;
   /** Text with its unread places marked. style: a character style, or "". */
-  const runs = (text, dir, style = "") => text.split(/(\*{2,})/).filter(Boolean).map((t) => (/^\*{2,}$/.test(t) ? `<w:r><w:rPr><w:highlight w:val="yellow"/>${dir === "R" ? "<w:rtl/>" : ""}</w:rPr><w:t>${t}</w:t></w:r>` : (/^\s/.test(t) ? space(dir) : "") + wordRuns(t.trim(), dir, () => style && `<w:rStyle w:val="${style}"/>`) + (/\S\s+$/.test(t) ? space(dir) : ""))).join("");
+  const runs = (text, dir, style = "") => text.split(/([*\uff0a\u2605\u2606\u2731]+)/).filter(Boolean).map((t) => (/^[*\uff0a\u2605\u2606\u2731]+$/.test(t) ? `<w:r><w:rPr><w:highlight w:val="yellow"/>${dir === "R" ? "<w:rtl/>" : ""}</w:rPr><w:t>${t}</w:t></w:r>` : (/^\s/.test(t) ? space(dir) : "") + wordRuns(t.trim(), dir, () => style && `<w:rStyle w:val="${style}"/>`) + (/\S\s+$/.test(t) ? space(dir) : ""))).join("");
   const para = (style, dir, inner, more = "") => `<w:p><w:pPr><w:pStyle w:val="${style}"/>${more.startsWith("<w:framePr") ? more : ""}${dir === "R" ? "" : '<w:bidi w:val="0"/>'}${more.startsWith("<w:framePr") ? "" : more}</w:pPr>${inner}</w:p>`;
   const page = '<w:pgSz w:w="9638" w:h="13606"/><w:pgMar w:top="1340" w:right="1000" w:bottom="1240" w:left="1000" w:header="720" w:footer="680" w:gutter="0"/>'
     + `<w:pgBorders w:offsetFrom="page">${["top", "left", "bottom", "right"].map((s) => `<w:${s} w:val="double" w:sz="6" w:space="24" w:color="auto"/>`).join("")}</w:pgBorders><w:pgNumType w:fmt="hebrew1"/>`;
@@ -74,7 +74,7 @@ function seferFile(paras, fonts, { rashi = false } = {}) {
   const top = (head ? para("Title", head.dir, runs(head.text, head.dir)) : "") + para("Gap", "R", "", section(1, { first: true, start: "nextPage" }));
   const body = rest.map(({ text, dir }, i) => {
     const at = text.search(/\s/), first = at < 0 ? text : text.slice(0, at), after = at < 0 ? "" : text.slice(at), end = i === rest.length - 1 ? section(2) : "";
-    if (/\*/.test(first) || onlyMarks(first)) return para("Body", dir, runs(text, dir), end);
+    if (isStarred(first) || onlyMarks(first)) return para("Body", dir, runs(text, dir), end);
     // A box takes two lines: for less text than that, a large first word in the line does it.
     if (after.length < 50 || first.length > 9) return para("Body", dir, runs(first, dir, "Opening") + runs(after, dir), end);
     return para("Window", dir, wordRuns(first, dir, () => '<w:bdr w:val="single" w:sz="6" w:space="0" w:color="auto"/>'), '<w:framePr w:dropCap="drop" w:lines="2" w:hSpace="110" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>') + para("Body", dir, runs(after.trim(), dir), end);

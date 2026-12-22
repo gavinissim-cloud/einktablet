@@ -77,8 +77,8 @@ async function checkedSheet(lines) {
 }
 /** What Claude is shown of a writer's earlier corrections: {words, lines: pictures (or null), text}. */
 async function lessons(writer, ink, room, { lang, max = 60 } = {}) {
-  const fits = (t) => lang !== "he" || !hasLatin(t); // Hebrew pages learn from Hebrew only
-  const words = room > 0 ? await learnedSheet(writer?.samples?.filter((s) => fits(s.t) && !isBlank(s.t + s.from))) : null, lines = room > (words ? 1 : 0) ? await checkedSheet(ink?.lines?.filter((l) => fits(l.t) && !isBlank(l.t))) : null;
+  const fits = (t) => !isStarred(t) && (lang !== "he" || !hasLatin(t)); // Hebrew pages learn from Hebrew only
+  const words = room > 0 ? await learnedSheet(writer?.samples?.filter((s) => fits(s.t) && !isStarred(s.from))) : null, lines = room > (words ? 1 : 0) ? await checkedSheet(ink?.lines?.filter((l) => fits(l.t))) : null;
   const fixes = recentFixes(writer?.fixes, 400).filter(([a, b]) => fits(a + b)).slice(0, max), mixed = confusions(writer?.fixes).filter(([a, b, n]) => n > 1 && fits(a + b));
   const one = ([a, b, n]) => (!a ? `${b} was missed` : !b ? `${a} was read where there is none` : `${a} was read for ${b}`) + ` (${n} times)`;
   const text = (fixes.length ? `\nReadings of this writer that were wrong before, and what the word really was: ${fixes.map(([a, b]) => `${a} → ${b}`).join(" ; ")}\n` : "")
@@ -370,7 +370,7 @@ function lookAlikes(lines, line, w, most = 2) {
   const mine = line.box && lookOf(line, w.s), own = wordParts(w.t); if (!mine || onlyMarks(w.t) || [...own.core].length < 2) return [];
   const best = new Map();
   for (const l of lines) for (const x of l.words) {
-    if (!l.box || x === w || isUnsure(x) || onlyMarks(x.t) || isBlank(x.t) || hasHebrew(x.t) !== hasHebrew(w.t) || l.words.some((y) => y !== x && y.s === x.s && !onlyMarks(y.t))) continue;
+    if (!l.box || x === w || isUnsure(x) || onlyMarks(x.t) || isStarred(x.t) || hasHebrew(x.t) !== hasHebrew(w.t) || l.words.some((y) => y !== x && y.s === x.s && !onlyMarks(y.t))) continue;
     const t = wordParts(x.t).core, look = t !== own.core && [...t].length > 1 && sameLetters(t, own.core) >= (Math.min([...t].length, [...own.core].length) < 5 ? 0.6 : 0.5) && lookOf(l, x.s); if (!look) continue;
     const d = lookApart(mine, look); if (d < 0.34 && d < (best.get(t) ?? 9)) best.set(t, d);
   }
