@@ -24,7 +24,7 @@ const saved = (page) => page.waitForFunction(() => document.getElementById("save
   check(/getting word choices/.test(await page.locator(".pg header").textContent()), "says that it is getting choices");
   await word(page, "רבא").click(); await page.fill("#say", "רבה"); await page.keyboard.press("Enter");
   await page.locator(".dots").nth(1).click(); await page.locator("#panel button", { hasText: "Delete this line" }).click();
-  await word(page, "מותר").click(); check(await page.locator(".opts button").count() === 0, "none yet"); await page.evaluate(() => T.go()); await page.waitForFunction(() => document.querySelectorAll(".opts button").length === 5); check(true, "an open word gets them as they come"); await page.keyboard.press("Escape"); await chosen(page);
+  await word(page, "מותר").click(); check(await page.locator(".opts button:not(:has(small))").count() === 0, "none yet"); await page.evaluate(() => T.go()); await page.waitForFunction(() => document.querySelectorAll(".opts button").length === 5); check(true, "an open word gets them as they come"); await page.keyboard.press("Escape"); await chosen(page);
   const w = await page.evaluate(() => docPages(state.doc)[0].lines.map((l) => l.words.map((w) => [w.t, w.a?.length || 0, w.u || 0]))); check(w.length === 2 && w[0][1][0] === "רבה" && w[0][1][1] === 1 && w[1][2].join() === "אחר,5,1", "a changed word keeps only its own; the doubted one is to be checked", JSON.stringify(w));
   check((await texts(page)).join("|") === "אמר רבה בר רב הונא|אבל שומן אחר מותר" && await page.locator("#next").textContent() === "Check 1 word", "nothing is changed by itself");
   await page.click("#undo"); await page.click("#undo"); check((await texts(page)).join("|") === lines.join("|") && await page.evaluate(() => docPages(state.doc)[0].lines[2].words.every((w) => w.a?.length === 5)), "undo keeps the choices that came meanwhile", JSON.stringify(await page.evaluate(() => docPages(state.doc)[0].lines.map((l) => l.words.map((w) => w.a?.length)))));
@@ -54,7 +54,7 @@ const saved = (page) => page.waitForFunction(() => document.getElementById("save
 { // Check, the document and other programs show the same order
   const { page, errors } = await open({ size: { width: 1400, height: 900 } }); errs.push(errors); await page.click("#langMix + span");
   const lines = ['more טפח - ע"ש. The rest of it', 'case [עיין תוס\' שם דף ו.]. we could', 'is אבג דהו. - ע"ש.', 'he is פטור. [so it says] "אבג דהו". And', "אמר רבא see the page. שם", 'only "but" חייב (ברכות ב.) here'];
-  await answers(page, lines.map((t, i) => [i === 4 ? "R" : "L", t])); await upload(page, await drawn(page, lines)); await settled(page); const a = await seenIn(page, ".words"); await page.click("#tabText"); const b = await seenIn(page, "#page p");
+  await answers(page, lines.map((t, i) => [i === 4 ? "R" : "L", t])); await upload(page, await drawn(page, lines)); await settled(page); const a = await seenIn(page, ".words"); await page.click("#tabText"); await page.selectOption("#flow", "lines"); const b = await seenIn(page, "#page p");
   const r = (s) => [...s].reverse().join(""), want = [`more${r("טפח")}-${r('ע"ש')}.Therestofit`, `case[.${r("ו")}${r("דף")}${r("שם")}'${r("תוס")}${r("עיין")}].wecould`, `is${r("אבגדהו")}.-${r('ע"ש')}.`, `heis${r("פטור")}.[soitsays]"${r("אבגדהו")}".And`, `${r("שם")}.seethepage${r("אמררבא")}`];
   check(a.slice(0, 5).join("|") === want.join("|"), "as on the page, under Check", a.join("|")); check(a.join("|") === b.join("|"), "and the same in the document", b.join("|")); await page.close();
 }

@@ -10,6 +10,8 @@ const hasLatin = (t) => /[A-Za-z\u00c0-\u024f]/.test(t);
 const LRM = "\u200e", RLM = "\u200f";
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const onlyMarks = (t) => !/[\p{L}\p{N}]/u.test(t);
+/** Stars or question marks typed where a word couldn't be made out: nothing to learn from, or to offer. */
+const isBlank = (t) => /\*|\?\?|_{2}/.test(t);
 
 const BREAKS = /^[.,:;!?()\[\]{}"'\-–—]+$/;
 /** Each word's way, "R" or "L": by its letters; a number goes with the letters before it; marks
@@ -201,12 +203,12 @@ function wordParts(t) {
 /** What this writer corrected this same reading to before, most often first, with this word's own marks. */
 function pastFixes(fixes, t) {
   const p = wordParts(t), list = fixes && Object.hasOwn(fixes, p.core) ? fixes[p.core] : [];
-  return [...list].sort((a, b) => b.n - a.n || b.at - a.at).map((f) => p.pre + f.to + p.post);
+  return [...list].filter((f) => !isBlank(f.to)).sort((a, b) => b.n - a.n || b.at - a.at).map((f) => p.pre + f.to + p.post);
 }
 /** Remember that `from` was really `to`. Returns the pair kept, or null when there's nothing to learn. */
 function learnFix(fixes, from, to, now) {
   const a = wordParts(from), b = wordParts(to);
-  if (!a.core || !b.core || a.core === b.core || /\s/.test(b.core) || onlyMarks(a.core) || onlyMarks(b.core)) return null;
+  if (!a.core || !b.core || a.core === b.core || isBlank(from) || isBlank(to) || /\s/.test(b.core) || onlyMarks(a.core) || onlyMarks(b.core)) return null;
   const list = Object.hasOwn(fixes, a.core) ? fixes[a.core] : (fixes[a.core] = []);
   const had = list.find((f) => f.to === b.core);
   if (had) { had.n++; had.at = now; } else list.push({ to: b.core, n: 1, at: now });
@@ -216,7 +218,7 @@ function learnFix(fixes, from, to, now) {
 }
 /** The newest `max` corrections as [from, to]. */
 function recentFixes(fixes, max) {
-  return Object.entries(fixes || {}).flatMap(([from, l]) => l.map((f) => [from, f.to, f.at])).sort((a, b) => b[2] - a[2]).slice(0, max).map(([a, b]) => [a, b]);
+  return Object.entries(fixes || {}).flatMap(([from, l]) => l.map((f) => [from, f.to, f.at])).filter(([a, b]) => !isBlank(a + b)).sort((a, b) => b[2] - a[2]).slice(0, max).map(([a, b]) => [a, b]);
 }
 
 /** Which letters were mistaken for which in this hand, from all its corrections, most often first:
@@ -224,6 +226,7 @@ function recentFixes(fixes, max) {
 function confusions(fixes, max = 14) {
   const count = new Map();
   for (const [from, list] of Object.entries(fixes || {})) for (const f of list) {
+    if (isBlank(from + f.to)) continue;
     const a = [...from], b = [...f.to], D = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i && j ? 0 : i + j)));
     for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) D[i][j] = Math.min(D[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), D[i - 1][j] + 1, D[i][j - 1] + 1);
     if (D[a.length][b.length] > Math.max(1, Math.max(a.length, b.length) / 2)) continue; // another word altogether
@@ -271,44 +274,34 @@ function findPara(paras, text, where) {
   const same = pick((t) => t === text); return same >= 0 ? same : pick(whole);
 }
 /**
- * A page's paragraphs [{text, dir}]: one for each written line, or (flow) its lines joined, a new
- * paragraph starting where the handwriting shows one: a bigger space above, a line that starts
- * further in, or the line before ending well short.
+ * The paragraphs [{text, dir}] of pages of lines: one for each written line, or (flow) the lines joined, a
+ * new paragraph starting where the handwriting shows one: a bigger space above, a line that starts further
+ * in, the line before ending well short, or a wide gap left inside a line. A paragraph may go on over the page.
  */
-function pageParagraphs(lines, flow) {
-  const L = lines.filter((l) => l.words?.length);
-  if (!flow) return L.map((l) => ({ text: lineString(l.words.map((w) => w.t), l.dir), dir: l.dir }));
-  const boxed = L.filter((l) => l.box), pitch = median(boxed.slice(1).map((l, i) => l.box.top - boxed[i].box.top).filter((d) => d > 0));
-  const edge = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor((s.length - 1) * q)]; };
-  const left = edge(boxed.map((l) => l.box.left), 0.2) ?? 0, right = edge(boxed.map((l) => l.box.right), 0.8) ?? 1000, width = right - left || 1;
-  const out = []; let prev = null;
-  for (const l of L) {
-    let fresh = !prev || prev.dir !== l.dir;
-    if (!fresh && prev.box && l.box && prev.box !== l.box) {
-      const a = prev.box, b = l.box, start = l.dir === "R" ? right - b.right : b.left - left, short = l.dir === "R" ? a.left - left : right - a.right;
-      fresh = (pitch && b.top - a.top > pitch * 1.8) || start > width * 0.06 || short > width * 0.25;
-    }
-    const words = l.words.map((w) => w.t), cur = out.at(-1);
-    if (fresh) out.push({ words: [...words], dir: l.dir });
-    else if (/.[-־]$/.test(cur.words.at(-1)) && !/^[-–]/.test(words[0])) { const x = cur.words.pop(); cur.words.push((x.endsWith("-") && hasLatin(x) ? x.slice(0, -1) : x) + words[0], ...words.slice(1)); } // a word broken at the line's end
-    else cur.words.push(...words);
-    prev = l;
+function paragraphs(pages, flow) {
+  pages = pages.map((lines) => lines.filter((l) => l.words?.length));
+  if (!flow) return pages.flat().map((l) => ({ text: lineString(l.words.map((w) => w.t), l.dir), dir: l.dir }));
+  const edge = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor((s.length - 1) * q)]; }, ends = (l) => (l.m ? { left: l.m.l, right: l.m.r } : l.box); // where the writing begins and ends; not looked at yet: the line's box
+  const out = []; let prev = null, short = 0; // short: how much of its width the line before left empty
+  for (const L of pages) {
+    const boxed = L.filter((l) => l.box), pitch = median(boxed.slice(1).map((l, i) => l.box.top - boxed[i].box.top).filter((d) => d > 0));
+    const left = edge(boxed.map((l) => ends(l).left), 0.2) ?? 0, right = edge(boxed.map((l) => ends(l).right), 0.8) ?? 1000, width = right - left || 1;
+    L.forEach((l, i) => {
+      let fresh = !prev || prev.dir !== l.dir || (!i && !(prev.box && l.box));
+      if (!fresh && prev.box && l.box && prev.box !== l.box) {
+        const start = l.dir === "R" ? right - ends(l).right : ends(l).left - left;
+        fresh = (i && pitch && l.box.top - prev.box.top > pitch * 1.8) || start > width * 0.06 || short > 0.25;
+      }
+      const parts = [[]], seen = new Set(l.m?.b); // cut where a wide gap was left
+      for (const w of l.words) { if (seen.delete(w.s) && parts.at(-1).length) parts.push([]); parts.at(-1).push(w.t); }
+      parts.forEach((words, k) => {
+        const cur = out.at(-1);
+        if (fresh || k) out.push({ words: [...words], dir: l.dir });
+        else if (/.[-־]$/.test(cur.words.at(-1)) && !/^[-–]/.test(words[0])) { const x = cur.words.pop(); cur.words.push((x.endsWith("-") && hasLatin(x) ? x.slice(0, -1) : x) + words[0], ...words.slice(1)); } // a word broken at the line's end
+        else cur.words.push(...words);
+      });
+      prev = l; short = l.box ? (l.dir === "R" ? ends(l).left - left : right - ends(l).right) / width : 0;
+    });
   }
   return out.map((p) => ({ text: lineString(p.words, p.dir), dir: p.dir }));
-}
-/** A Word file of [{text, dir}] under a title. */
-function wordFile(title, paras) {
-  const x = (s) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const run = (t, way, bold) => `<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>${bold ? "<w:b/><w:bCs/>" : ""}<w:sz w:val="${bold ? 32 : 26}"/><w:szCs w:val="${bold ? 32 : 26}"/>${way === "R" ? "<w:rtl/>" : ""}</w:rPr><w:t xml:space="preserve">${x(t)}</w:t></w:r>`;
-  const para = (text, dir, bold) => {
-    const words = splitMarks(stringWords(text, dir).map((t) => ({ t })), dir).map((w) => w.t), ways = wordWays(words, dir);
-    const runs = wayRuns(words, dir).map((r) => (isSpaced(words, ways, r.from) ? run(" ", dir, bold) : "") + run(words.slice(r.from, r.to).join(" "), r.way, bold)).join("");
-    return `<w:p><w:pPr>${dir === "R" ? "<w:bidi/>" : ""}<w:spacing w:after="120"/></w:pPr>${runs}</w:p>`;
-  };
-  const body = (title ? para(title, mainWay(title), true) : "") + paras.map((p) => para(p.text, p.dir, false)).join("");
-  return zip([
-    ["[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
-    ["_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],
-    ["word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr/></w:body></w:document>`],
-  ]);
 }

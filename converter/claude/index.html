@@ -58,8 +58,9 @@
   <div id="checkView"></div>
   <div id="textView" hidden>
     <div class="row tools">
-      <select id="flow" aria-label="Lines"><option value="lines">Keep my line breaks</option><option value="flow">Join lines into paragraphs</option></select>
+      <select id="flow" aria-label="Lines"><option value="flow">Join lines into paragraphs</option><option value="lines">Keep my line breaks</option></select>
       <button id="word" class="main">Word file</button><button id="copy">Copy</button><button id="plain">Text file</button>
+      <span class="row"><button id="sefer">Sefer page (Word)</button><select id="letters" aria-label="Letters of the sefer page"><option value="square">Square letters</option><option value="rashi">Rashi letters</option></select></span>
     </div>
     <p id="behind" class="notice" hidden></p>
     <div id="page" class="paper" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="The document"></div>

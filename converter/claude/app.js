@@ -86,7 +86,7 @@ async function addFiles(files, doc) {
   const list = [...files].filter((f) => f.type.startsWith("image/") || f.type === "application/pdf" || /\.(pdf|jpe?g|png|webp|gif|heic|heif)$/i.test(f.name));
   if (!list.length) return toast("Choose photos (JPG or PNG) or a PDF.");
   if (!doc) {
-    doc = { id: newId("d"), kind: "doc", title: list[0].name.replace(/\.[^.]+$/, ""), lang: document.querySelector("input[name=lang]:checked").value, writer: currentWriter().id, pages: [], created: Date.now(), flow: false };
+    doc = { id: newId("d"), kind: "doc", title: list[0].name.replace(/\.[^.]+$/, ""), lang: document.querySelector("input[name=lang]:checked").value, writer: currentWriter().id, pages: [], created: Date.now(), flow: true };
     docs.set(doc.id, doc); store.save(doc);
     openDoc(doc);
   }
@@ -155,7 +155,7 @@ async function readPage(doc, page, only, signal, halt) {
       else if (!line) return;
       else if (had.has(r.n)) { const above = had.get(r.n); line = newLine(page, { ...above.box }); page.lines.splice(page.lines.indexOf(above) + 1, 0, line); } // two lines of writing in one picture
       had.set(r.n, line);
-      Object.assign(line, asRead(r, line.box), { st: r.words.length ? "done" : "empty" });
+      delete line.m; Object.assign(line, asRead(r, line.box), { st: r.words.length ? "done" : "empty" });
       if (line.old) { const ok = line.old.filter((w) => w.ok).map((w) => w.t); for (const w of line.words) { const k = ok.indexOf(w.t); if (k >= 0) { w.ok = 1; ok.splice(k, 1); } } delete line.old; }
       store.save(page); renderPageSoon(page); showProgress();
     };
@@ -166,8 +166,9 @@ async function readPage(doc, page, only, signal, halt) {
     if (waiting().length) await once(); // lines the answer left out: asked once more, not again and again
     for (const l of waiting()) { l.st = "missed"; if (l.old) { l.words = l.old; l.st = "done"; delete l.old; } }
     page.status = "done"; if (page.noLines && page.lines.length) page.noLines = false;
+    if (doc.final && !only && doc.flow) await study(page);
     const f = doc.final;
-    if (f && !only) { if (f.pages?.includes(page.id)) f.behind = true; else { f.paras.push(...pageParagraphs(page.lines, doc.flow)); (f.pages ||= []).push(page.id); } store.save(doc); } // a page added after the document was edited goes at its end
+    if (f && !only) { if (f.pages?.includes(page.id)) f.behind = true; else { f.paras.push(...paragraphs([page.lines], doc.flow)); (f.pages ||= []).push(page.id); } store.save(doc); } // a page added after the document was edited goes at its end
   } catch (e) {
     for (const l of only || []) if (l.old) { l.words = l.old; l.st = "done"; delete l.old; }
     if (page.noLines) page.lines = [];
@@ -402,7 +403,7 @@ async function learn(page, line, s, from, to) {
 /** A picture of a word that was misread or hard to read, with what it says: Claude is shown these before
  *  it reads this person's next page. */
 async function keepSample(page, line, s, from, to) {
-  const wr = writerOf(docOf(page)), canvas = await pageCanvas(page), b = canvas && wordBox(canvas, line, s), t = wordParts(to).core; if (!wr || !b || onlyMarks(t)) return;
+  const wr = writerOf(docOf(page)), canvas = await pageCanvas(page), b = canvas && wordBox(canvas, line, s), t = wordParts(to).core; if (!wr || !b || onlyMarks(t) || isBlank(from + to)) return;
   if (from !== to && !wr.fixes[from]?.some((f) => f.to === t)) return; // undone meanwhile
   const c = cleanPicture(cropLine(canvas, { top: line.box.top, bottom: line.box.bottom, left: b.left, right: b.right }, 72)); if (c.width >= 500) return;
   const was = wordParts(from).core, list = [{ t, from: was, img: c.toDataURL("image/jpeg", 0.7) }, ...wr.samples.filter((x) => x.t !== t || x.from !== was)];
@@ -412,7 +413,7 @@ async function keepSample(page, line, s, from, to) {
 }
 /** A line whose doubtful or wrong words are all settled is kept, with its picture, as a sample of this hand. */
 async function keepLine(page, line) {
-  const wr = writerOf(docOf(page)); if (!wr || !line.box || line.words.length < 3 || !line.words.some((w) => w.ok) || line.words.some(isUnsure)) return;
+  const wr = writerOf(docOf(page)); if (!wr || !line.box || line.words.length < 3 || line.words.some((w) => isBlank(w.t)) || !line.words.some((w) => w.ok) || line.words.some(isUnsure)) return;
   const canvas = await pageCanvas(page); if (!canvas || current(page, line) !== line) return;
   const cut = cleanPicture(cropLine(canvas, line.box)), k = Math.min(1, 1100 / cut.width, 64 / cut.height), c = el("canvas", { width: Math.round(cut.width * k), height: Math.round(cut.height * k) });
   const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(cut, 0, 0, c.width, c.height);
@@ -420,10 +421,11 @@ async function keepLine(page, line) {
   const all = [{ id: line.id, t: lineText(line), dir: line.dir, c: line.words.filter((w) => w.c).length, img: c.toDataURL("image/jpeg", 0.7) }, ...ink.lines.filter((l) => l.id !== line.id)];
   let room = 180000; ink.lines = all.filter((l, i) => i < 10 && (room -= l.img.length) > 0); store.save(ink);
 }
-/** The choices for a word: Claude's other readings of it, and what this person corrected the same reading to before. */
-function choicesFor(w) {
-  const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.a || []).filter((x) => x && x !== w.t && !onlyMarks(x));
-  const all = [...past.map((t) => ({ t, past: true })), ...readings.map((t) => ({ t }))], seen = new Set([w.t]);
+/** The choices for a word: Claude's other readings of it, what this person corrected the same reading to before,
+ *  and (alike) what other words on the page say whose ink looks like this one's. */
+function choicesFor(w, alike = []) {
+  const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.a || []).filter((x) => x && x !== w.t && !onlyMarks(x) && !isBlank(x));
+  const said = readings.map((t) => ({ t })), all = [...past.map((t) => ({ t, past: true })), ...said.slice(0, 2), ...alike.map((t) => ({ t, alike: true })), ...said.slice(2)], seen = new Set([w.t]);
   return all.filter((o) => !seen.has(o.t) && seen.add(o.t)).slice(0, 5);
 }
 
@@ -451,8 +453,8 @@ function openWord(page, line, i, { review = false } = {}) {
     other > 0 ? el("button", { textContent: "Swap with next word", onclick: () => { keepUndo(page); const b = lineText(line); [line.words[i], line.words[other]] = [line.words[other], line.words[i]]; closePanel(); lineChanged(page, line, b); } }) : null);
   let busy = false;
   const draw = () => {
-    const list = choicesFor(w); sel.choices = list.map((o) => o.t);
-    opts.replaceChildren(...list.map((o) => { const b = el("button", { type: "button", onclick: () => take(o.t) }, el("bdi", { textContent: o.t }), o.past ? el("small", { textContent: "your correction" }) : null); b.dataset.t = o.t; return b; }),
+    const list = choicesFor(w, lookAlikes(page.lines, line, w)); sel.choices = list.map((o) => o.t);
+    opts.replaceChildren(...list.map((o) => { const b = el("button", { type: "button", onclick: () => take(o.t) }, el("bdi", { textContent: o.t }), o.past || o.alike ? el("small", { textContent: o.past ? "your correction" : "looks like one on this page" }) : null); b.dataset.t = o.t; return b; }),
       ...(busy ? [el("p", { textContent: list.length ? "Getting more choices…" : "Claude is looking closely at this word…" })] : sel.err ? [el("p", { textContent: sel.err })] : list.length || w.k !== 2 ? [] : [el("p", { textContent: "Claude sees no other reading of these strokes." })]));
     look.hidden = busy || !line.box || w.k === 2 || onlyMarks(w.t);
   };
@@ -485,6 +487,7 @@ function openWord(page, line, i, { review = false } = {}) {
   })();
   // Fewer than five choices ready: get them now, after a moment (someone may just be passing by).
   if (choicesFor(w).length < 5 && w.k !== 2 && line.box && !onlyMarks(w.t)) { busy = true; draw(); setTimeout(() => { busy = false; if (state.sel !== sel) return; if (choicesFor(w).length < 5) closer(); else sel.fresh(); }, review ? 700 : 250); }
+  if (!lookOf(line, w.s) && line.box && page.status === "done") study(page).then(() => { if (state.sel === sel && !sel.done && lookAlikes(page.lines, line, w).length) sel.fresh(); });
   if (!state.reading) getChoices(page, true); // a page read earlier, or whose round was cut short
 }
 /** Put the panel under its word (on a phone it sits at the bottom of the screen). */
@@ -582,12 +585,13 @@ function typeLine(page, line) {
 }
 
 // ---------- The finished document ----------
-const autoParas = (doc) => docPages(doc).flatMap((p) => pageParagraphs(p.lines, doc.flow));
+const autoParas = (doc, flow = doc.flow) => paragraphs(docPages(doc).map((p) => p.lines), flow);
 const paras = (doc) => doc.final?.paras || autoParas(doc);
 function renderText() {
   const doc = state.doc, list = paras(doc);
   $("flow").value = doc.flow ? "flow" : "lines";
   $("page").replaceChildren(...(list.length ? list : [{ text: "", dir: lang() === "mix" ? "L" : "R" }]).map((p) => { const e = el("p", { dir: way(p.dir) }); if (p.text) e.textContent = p.text; else e.append(el("br")); return e; }));
+  if (doc.flow && !doc.final) studyDoc(doc);
   const b = $("behind"); b.hidden = !doc.final?.behind;
   if (!b.hidden) b.replaceChildren(el("span", { textContent: "Some words you changed under Check after editing here aren't in this document." }), el("button", { textContent: "Make the document again from Check", onclick: startOver }));
 }
@@ -598,6 +602,20 @@ async function startOver() {
   delete doc.final; store.save(doc); if (here()) renderText(); return true;
 }
 $("flow").onchange = async () => { const doc = state.doc, was = doc.flow; doc.flow = $("flow").value === "flow"; if (doc.final && !(await startOver())) doc.flow = was; if (!docs.has(doc.id)) return; store.save(doc); if (state.doc === doc) renderText(); };
+/** Look at how a page's writing stands and what its words look like (kept with its lines; once for each reading). */
+const studies = new Map();
+function study(page) {
+  let s = studies.get(page.id); if (s) return s;
+  s = (async () => { const canvas = await pageCanvas(page).catch(() => null); if (canvas && (await studyPage(canvas, page.lines.slice(), () => pages.get(page.id) === page && page.status !== "reading"))) store.save(page); })().catch(console.warn).finally(() => studies.delete(page.id));
+  studies.set(page.id, s); return s;
+}
+/** The paragraphs of a document whose pages haven't been looked at yet: once they have, it is shown again. */
+async function studyDoc(doc) {
+  const todo = docPages(doc).filter((p) => p.status === "done" && p.lines.some((l) => l.box && l.ai?.length && l.words.length && !l.m) && !unseen.has(p)); if (!todo.length) return;
+  for (const p of todo) { unseen.add(p); await study(p); }
+  if (state.doc === doc && state.view === "text" && doc.flow && !doc.final && !textTimer) renderText();
+}
+const unseen = new WeakSet(); // asked once: a line may have no ink to go by
 let textTimer = 0;
 function readText() { // what stands in the document now
   textTimer = 0;
@@ -618,6 +636,14 @@ async function saveFile(name, data) {
   catch (e) { if (e?.code !== "declined") toast(e?.code === "rate_limited" ? "Another file is still waiting for your answer." : "The file couldn't be saved here. Use Copy, or open the page in a browser."); }
 }
 $("word").onclick = () => { settle(); saveFile(fileName() + ".docx", wordFile("", paras(state.doc))); };
+/** The same words set like a page of a sefer, always in paragraphs. The letters come along in the file. */
+$("sefer").onclick = async () => {
+  settle(); const doc = state.doc, name = fileName(), list = doc.final?.paras || autoParas(doc, true);
+  const fonts = await import(new URL("sefer-font.js", document.baseURI).href).catch(() => null);
+  saveFile(name + ".docx", seferFile(list, fonts && { square: fonts.square, bold: fonts.bold, rashi: fonts.rashi }, { rashi: $("letters").value === "rashi" }));
+};
+$("letters").value = remember("hw-letters") === "rashi" ? "rashi" : "square";
+$("letters").onchange = () => remember("hw-letters", $("letters").value);
 $("plain").onclick = () => { settle(); saveFile(fileName() + ".txt", "\ufeff" + plainText()); };
 $("copy").onclick = async () => { settle(); try { await navigator.clipboard.writeText(plainText()); toast("Copied."); } catch { getSelection().selectAllChildren($("page")); toast("Selected. Press Ctrl+C (Cmd+C on a Mac) to copy."); } };
 

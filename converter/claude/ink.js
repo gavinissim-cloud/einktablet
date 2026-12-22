@@ -410,7 +410,7 @@ function penInk(page, box, all = false) {
     margins.push(x0);
   }
   if (margins.length) ({ pieces, pen } = strokes());
-  const cols = new Float32Array(W), gone = new Float32Array(W), black = new Uint8Array(W), top = new Int16Array(W).fill(H), low = new Int16Array(W).fill(-1), crossed = all ? null : crossedOut({ pieces, ink, dark, pen, W, H });
+  const dots = [], cols = new Float32Array(W), gone = new Float32Array(W), black = new Uint8Array(W), top = new Int16Array(W).fill(H), low = new Int16Array(W).fill(-1), crossed = all ? null : crossedOut({ pieces, ink, dark, pen, W, H });
   for (const p of pieces) {
     const w = p.r - p.l + 1, h = p.b - p.t + 1;
     if (p.own.length < 6) continue; // dust
@@ -421,7 +421,7 @@ function penInk(page, box, all = false) {
     if (h < 7 && w > 45) continue; // left over from a printed line
     const dy = tilt((p.l + p.r) / 2); if ((p.t < 3 && p.b - dy < 34) || (p.b > H - 4 && p.t - dy > 68)) continue; // the lines above and below
     const out = crossed.not.has(p); if (!out && crossed.perhaps.has(p)) black.fill(1, p.l, p.r + 1);
-    for (const q of p.own) { const x = q % W, y = (q - x) / W; cols[x]++; if (out) { gone[x]++; continue; } if (y < top[x]) top[x] = y; if (y > low[x]) low[x] = y; }
+    for (const q of p.own) { const x = q % W, y = (q - x) / W; cols[x]++; if (out) { gone[x]++; continue; } dots.push(q); if (y < top[x]) top[x] = y; if (y > low[x]) low[x] = y; }
   }
   const runs = [];
   for (let x = 0; x < W;) { if (!cols[x]) { x++; continue; } const s = x; while (x < W && cols[x]) x++; runs.push([s, x]); }
@@ -434,7 +434,7 @@ function penInk(page, box, all = false) {
     const dy = tilt((l + r) / 2);
     if (n <= 60 || (b - t < 4 && r - l > 40) || b - dy < 22 || t - dy > 74 || (r - l < 16 && (end ? W - r : l) < 60) || (r - l < 45 && b - t > 72) || (r - l < 30 && margins.some((m) => m > l - 25 && m < r + 25))) { runs.splice(end ? runs.length - k : 0, k); again = true; }
   }
-  return runs.length ? { cols, runs, w: W, scale, x0, black, ...(all ? {} : letterShapes({ cols, gone, black, top, low, runs, W, H, nib: crossed.nib })) } : null;
+  return runs.length ? { cols, runs, w: W, scale, x0, black, dots: Int32Array.from(dots), ...(all ? {} : letterShapes({ cols, gone, black, top, low, runs, W, H, nib: crossed.nib })) } : null;
 }
 /**
  * Rub the paper's printed lines out of `ink`: long thin lines that run across, straight or in a slow
@@ -618,6 +618,51 @@ function placeWords(page, box, words) {
   }
   out.cost = cost[N][C - 1] / N; // how badly the words fit the ink
   return out;
+}
+// ---------- What a line and its words look like ----------
+/** How a line's writing stands: {l, r: its two ends, gaps: [[width, s]]: the clear paper before each word}, in
+ *  thousandths of the page. boxes: [[s, box]] of its words in reading order. */
+function lineShape(page, line, boxes) {
+  const pen = inkCache.get(line.box)?.pen; if (!pen) return null;
+  const k = pen.scale * page.width / 1000, to = (x) => Math.round((pen.x0 / page.width) * 1000 + x / k), un = (x) => x * k - pen.x0 * pen.scale, gaps = [];
+  for (let i = 1; i < boxes.length; i++) {
+    const [a, b] = boxes[i - 1][1].left >= boxes[i][1].left ? [boxes[i][1], boxes[i - 1][1]] : [boxes[i - 1][1], boxes[i][1]]; let best = 0, run = 0; // a: the left one
+    for (let x = Math.max(0, Math.round(un(a.right - 12))); x < Math.min(pen.w, un(b.left + 12)); x++) { run = pen.cols[x] ? 0 : run + 1; if (run > best) best = run; }
+    gaps.push([Math.round(best / k), boxes[i][0]]);
+  }
+  return { l: to(pen.runs[0][0]), r: to(pen.runs.at(-1)[1]), gaps };
+}
+const LOOK = 14; // heights told apart
+/** What a word looks like: for every few columns of its ink, how much of it lies at each height.
+ *  tall: how high this page's lines usually are, in the picture's pixels. */
+function wordLook(page, line, b, tall) {
+  const pen = inkCache.get(line.box)?.pen; if (!pen || !b) return null;
+  const k = pen.scale * page.width / 1000, W = pen.w, x1 = b.left * k - pen.x0 * pen.scale, x2 = b.right * k - pen.x0 * pen.scale, f = tall * pen.scale / 100, mine = pen.dots.filter((q) => q % W >= x1 && q % W < x2); if (mine.length < 12) return null;
+  const rows = new Uint32Array(100); let l = W, r = 0; for (const q of mine) { const x = q % W; rows[(q - x) / W]++; if (x < l) l = x; if (x > r) r = x; }
+  let mid = 0; for (let n = 0; mid < 99 && (n += rows[mid]) < mine.length / 2; mid++);
+  const wide = (r - l + 1) / f, N = Math.max(3, Math.round(wide / 3)), F = Array.from({ length: N }, () => new Float32Array(LOOK)); let all = 0;
+  for (const q of mine) {
+    const x = q % W, p = (((q - x) / W - mid) / (76 * f) + 0.5) * LOOK - 0.5, a = Math.floor(p), at = ((x - l + 0.5) / (r - l + 1)) * N - 0.5;
+    for (let i = Math.max(0, Math.ceil(at - (3 * N) / wide)); i <= Math.min(N - 1, at + (3 * N) / wide); i++) { if (a >= 0 && a < LOOK) F[i][a] += (1 - p + a) / f; if (a >= -1 && a + 1 < LOOK) F[i][a + 1] += (p - a) / f; }
+  }
+  for (const v of F) for (let i = 0; i < LOOK; i++) { all += v[i]; v[i] = Math.sqrt(v[i]); }
+  const even = 1 / Math.sqrt(all / N || 1); for (const v of F) for (let i = 0; i < LOOK; i++) v[i] *= even;
+  return { F, wide };
+}
+/** How unlike two words look: 0 the same; the same word written twice is mostly under 0.3. */
+function lookApart(a, b) {
+  const A = a.F, B = b.F, n = A.length, m = B.length; if (Math.max(a.wide, b.wide) > Math.min(a.wide, b.wide) * 1.5 + 6) return 9;
+  const band = Math.max(3, Math.abs(n - m) + Math.ceil(Math.max(n, m) * 0.15)); let p = new Float32Array(m + 1).fill(1e9), L = new Uint16Array(m + 1); p[0] = 0;
+  for (let i = 1; i <= n; i++) {
+    const q = new Float32Array(m + 1).fill(1e9), M = new Uint16Array(m + 1), c = Math.round((i * m) / n);
+    for (let j = Math.max(1, c - band); j <= Math.min(m, c + band); j++) {
+      let d = 0; const x = A[i - 1], y = B[j - 1]; for (let k = 0; k < LOOK; k++) d += (x[k] - y[k]) ** 2;
+      let v = p[j - 1] + d, s = L[j - 1]; const more = d * 1.1 + 0.05; if (p[j] + more < v) { v = p[j] + more; s = L[j]; } if (q[j - 1] + more < v) { v = q[j - 1] + more; s = M[j - 1]; }
+      q[j] = v; M[j] = s + 1;
+    }
+    p = q; L = M;
+  }
+  return p[m] / (L[m] || 1);
 }
 /** A line's box cut to its writing from left to right (the page's edge or the table beside it isn't writing). */
 function trimLine(page, box) {

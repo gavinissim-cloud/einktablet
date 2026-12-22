@@ -24,7 +24,7 @@ const standing = (page, n) => page.evaluate((n) => [...document.querySelectorAll
   await page.click("#next"); await page.keyboard.press("Escape"); check(await page.locator("#panel").isHidden() && await page.locator(".w.u").count() === 1, "Esc stops");
   check(await page.evaluate(() => T.calls.length) === 2, "the round asks Claude nothing more");
   // clicking a word that is not highlighted
-  await word(page, "שומן").click(); check(await page.locator(".opts button").count() === 1, "a word with fewer than five"); await page.waitForFunction(() => document.querySelectorAll(".opts button").length > 1);
+  await word(page, "שומן").click(); check(await page.locator(".opts button").count() === 1, "a word with fewer than five"); await page.waitForFunction(() => document.querySelectorAll(".opts button").length > 3);
   check((await page.locator(".opts button").allTextContents()).join() === "שומר,גמ',שומן',זומן", "a clicked word gets real readings", (await page.locator(".opts button").allTextContents()).join());
   const ask = await page.evaluate(() => ({ p: T.of("word")[0].prompt, n: T.of("word")[0].images.length })); check(ask.n >= 3 && ask.n <= 8 && ask.p.includes("אבל [שומן] אחר מותר"), "asked with its line and place, and the words corrected so far", ask.n + ask.p);
   await page.locator(".opts button", { hasText: "גמ'" }).click(); await page.waitForTimeout(150);
@@ -53,7 +53,7 @@ const standing = (page, n) => page.evaluate((n) => [...document.querySelectorAll
   check((await texts(page))[4] === "אבל שומן אחר" && await page.locator(".w.u").count() === 1, "and nothing is changed or highlighted by itself");
 
   // the document
-  await page.click("#tabText"); const para = page.locator("#page p"); check(await para.count() === 6 && await para.first().getAttribute("dir") === "rtl", "the document, line by line");
+  await page.click("#tabText"); const para = page.locator("#page p"); check(await page.inputValue("#flow") === "flow", "a new document has its lines joined"); await page.selectOption("#flow", "lines"); check(await para.count() === 6 && await para.first().getAttribute("dir") === "rtl", "or line by line");
   await page.selectOption("#flow", "flow"); check(await para.count() < 6, "joined into paragraphs"); await page.selectOption("#flow", "lines");
   await para.nth(3).click(); await page.keyboard.press("Home"); await page.keyboard.type("ובכן "); await page.waitForTimeout(500);
   check(await page.evaluate(() => state.doc.final.paras[3].text) === "ובכן כך אמר שומן גדול", "typed into the document", await page.evaluate(() => JSON.stringify(state.doc.final.paras)));
@@ -88,7 +88,7 @@ const standing = (page, n) => page.evaluate((n) => [...document.querySelectorAll
   check(await standing(page, 3) === "in ברכות : it says", "a colon on the English side", await standing(page, 3));
   const dots = await page.evaluate(() => { const w = [...document.querySelectorAll(".w")].find((x) => x.textContent === "ו:"), r = document.createRange(); r.setStart(w.firstChild, 0); r.setEnd(w.firstChild, 1); const a = r.getBoundingClientRect().left; r.setStart(w.firstChild, 1); r.setEnd(w.firstChild, 2); return r.getBoundingClientRect().left < a; }); check(dots, "the two dots stand left of the ו");
   // the same in the document and for other programs (plain text, no help from the page's own markup)
-  await page.click("#tabText"); const seen = await page.evaluate(() => [...document.querySelectorAll("#page p")].map((p) => { const n = p.firstChild, out = []; for (let i = 0; i < n.length; i++) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); const b = r.getBoundingClientRect(); if (b.width > 0.5) out.push([b.left, n.data[i]]); } return out.sort((a, b) => a[0] - b[0]).map((x) => x[1]).join("").replace(/\s+/g, " ").trim(); }));
+  await page.click("#tabText"); await page.selectOption("#flow", "lines"); const seen = await page.evaluate(() => [...document.querySelectorAll("#page p")].map((p) => { const n = p.firstChild, out = []; for (let i = 0; i < n.length; i++) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); const b = r.getBoundingClientRect(); if (b.width > 0.5) out.push([b.left, n.data[i]]); } return out.sort((a, b) => a[0] - b[0]).map((x) => x[1]).join("").replace(/\s+/g, " ").trim(); }));
   const rev = (s) => [...s].reverse().join("");
   check(seen[0] === `He asks ${rev("ממה נפשך")} if so` && seen[1] === `in ${rev("ברכות דף ו:")} it says` && seen[2] === `${rev("שם")} see page 12 ${rev("אמר רבא")}` && seen[3] === `in ${rev("ברכות")}: it says`, "letter by letter in the document", JSON.stringify(seen));
   await page.click("#tabCheck");

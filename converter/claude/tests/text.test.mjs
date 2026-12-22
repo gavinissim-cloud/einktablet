@@ -2,8 +2,8 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
-const dir = new URL("..", import.meta.url).pathname, ctx = vm.createContext({ TextEncoder, Blob, console });
-const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype pageParagraphs wordFile isGlued splitMarks joinMarks parseChoices tidyChoices confusions findPara".split(" ");
+const dir = new URL("..", import.meta.url).pathname, ctx = vm.createContext({ atob, TextEncoder, Blob, console });
+const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype paragraphs wordFile seferFile isGlued splitMarks joinMarks parseChoices tidyChoices confusions findPara".split(" ");
 vm.runInContext(readFileSync(dir + "word.js", "utf8").replace('"use strict";', "") + readFileSync(dir + "text.js", "utf8").replace('"use strict";', "") + `;globalThis.T={${names}}`, ctx);
 const T = Object.fromEntries(Object.entries(ctx.T)), j = (x) => JSON.parse(JSON.stringify(x));
 let n = 0; const eq = (a, b, m) => { assert.deepEqual(j(a), b, m); n++; };
@@ -49,6 +49,10 @@ eq(T.pastFixes(f, "שומן"), ["שומר"]);
 eq(T.learnFix(f, "אב", "א ב", 5), null);
 eq(T.recentFixes(f, 5), [["גמ'", "שומן"], ["שומן", "שומר"]]);
 
+// Stars where a word couldn't be read are never learned or offered, also those saved before
+const st = {}; eq([T.learnFix(st, "דמהי", "דמהי****", 1), T.learnFix(st, "סם", "*****", 1), T.learnFix(st, "סם", "??", 1), Object.keys(st).length], [null, null, null, 0]);
+const old = { "סם": [{ to: "שם***", n: 3, at: 9 }, { to: "שם", n: 1, at: 1 }] }; eq([T.pastFixes(old, "סם"), T.recentFixes(old, 9), T.confusions(old)], [["שם"], [["סם", "שם"]], [["ס", "ש", 1]]]);
+
 // Typing over a whole line keeps the words that didn't change
 const W = T.answerWords("אמר ⟦רבא|רבה⟧ בשם רב"), r = T.retype(W, "אמר רבה בשם רב הונא");
 eq(r.words.map((w) => [w.t, w.s, w.ok || 0]), [["אמר", 0, 0], ["רבה", 1, 1], ["בשם", 2, 0], ["רב", 3, 0], ["הונא", 3, 1]]);
@@ -58,12 +62,31 @@ eq(T.retype(W, "").words, []);
 // Paragraphs
 const ln = (t, top, left = 100, right = 900, d = "R") => ({ dir: d, box: { top, bottom: top + 30, left, right }, words: T.answerWords(t) });
 const pg = [ln("אחת שתים", 100), ln("שלוש", 140, 600), ln("ארבע", 180), ln("חמש", 220, 100, 800), ln("שש", 260), ln("", 300)];
-eq(T.pageParagraphs(pg, false).length, 5);
-eq(T.pageParagraphs(pg, true).map((p) => p.text), ["אחת שתים שלוש", "ארבע", "חמש שש"]);
+const par = (...pages) => T.paragraphs(pages, true).map((p) => p.text);
+eq(T.paragraphs([pg], false).length, 5);
+eq(par(pg), ["אחת שתים שלוש", "ארבע", "חמש שש"]);
+// by where the writing stands (m), not by the line's box; and where a wide gap was left inside a line
+const wr = (t, top, l, r, b = []) => ({ ...ln(t, top, 0, 1000), m: { l, r, b } });
+eq(par([wr("כותרת כאן", 60, 400, 650), wr("אמר רבא שלום", 100, 160, 740), wr("ועוד דבר אחד", 140, 162, 835), wr("סוף ענין הרי הוא", 180, 158, 830, [2]), wr("בא לומר", 220, 160, 836), wr("ויש לדון", 260, 161, 700)]), ["כותרת כאן", "אמר רבא שלום ועוד דבר אחד סוף ענין", "הרי הוא בא לומר", "ויש לדון"]);
+eq(par([wr("אחת שתים", 100, 160, 835), wr("שלוש ארבע", 140, 160, 835)], [wr("חמש שש", 90, 150, 820), wr("שבע שמנה", 130, 150, 820)]), ["אחת שתים שלוש ארבע חמש שש שבע שמנה"], "a paragraph goes on over the page");
+eq(par([wr("אחת שתים", 100, 160, 835), wr("שלוש", 140, 600, 835)], [wr("חמש שש", 90, 150, 820)]).length, 2);
+// a word that has two marks beside it, or was deleted, at the gap
+eq(par([{ ...wr("אמר לו. כך", 100, 160, 835, [1]), words: T.splitMarks(T.answerWords("אמר (לו). כך"), "R") }]).join("|"), "אמר|(לו). כך");
+eq(par([{ ...wr("אמר לו", 100, 160, 835, [7]) }]), ["אמר לו"]);
 
 // The Word file: a Hebrew phrase in an English line is one right-to-left run
 const xml = await T.wordFile("Notes", [{ text: T.lineString(["asks", "ממה", "נפשך:", "then"], "L"), dir: "L" }, { text: 'אמר רש"י', dir: "R" }]).text();
 assert(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">ממה נפשך<\/w:t>/.test(xml)); assert(xml.includes("<w:bidi/>")); assert(xml.includes("רש&quot;י")); n += 3;
+
+// Set like a sefer: the same words in the same order, the first words boxed, unread places marked
+const long = "אמר רבא כל מי שיש לו חצר ולא בא בה אדם מעולם אינו צריך לומר דבר לחבירו כלל וכן הדין", sf = [{ text: "ענין החצר", dir: "R" }, { text: long, dir: "R" }, { text: "אבל קצר **** כאן", dir: "R" }, { text: 'Now the word ממה נפשך: comes in a line of English that is long enough "so" <b>', dir: "L" }];
+for (const rashi of [false, true]) {
+  const z = Buffer.from(await T.seferFile(sf, { square: "AAECAwQF".repeat(20), bold: "AAECAwQF".repeat(20), rashi: "AAECAwQF".repeat(20) }, { rashi }).arrayBuffer()).toString("utf8"), body = z.slice(z.indexOf("<w:body>"), z.indexOf("</w:body>"));
+  const said = body.match(/<w:p>.*?<\/w:p>/gs).map((p) => [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)</g)].map((m) => m[1]).join("")).join(" ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').split(/\s+/).filter(Boolean).join(" ");
+  eq(said, sf.map((p) => p.text).join(" ")); eq((body.match(/<w:framePr /g) || []).length, 2); eq((body.match(/w:highlight/g) || []).length, 1);
+  assert(body.includes('<w:cols w:num="2"')); assert(z.includes("Noto Rashi Hebrew") === rashi); assert(z.includes("hebrew1")); n += 3;
+}
+assert(!(await T.seferFile([{ text: long, dir: "R" }], null).text()).includes("embedRegular")); n++; // no letters at hand, no heading: still a file
 
 // Marks beside a phrase in the other language stand where the writer puts them
 const split = (t, d = "L") => T.splitMarks(T.answerWords(t), d).map((w) => w.t).join("|");

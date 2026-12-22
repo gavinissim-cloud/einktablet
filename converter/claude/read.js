@@ -78,7 +78,7 @@ async function checkedSheet(lines) {
 /** What Claude is shown of a writer's earlier corrections: {words, lines: pictures (or null), text}. */
 async function lessons(writer, ink, room, { lang, max = 60 } = {}) {
   const fits = (t) => lang !== "he" || !hasLatin(t); // Hebrew pages learn from Hebrew only
-  const words = room > 0 ? await learnedSheet(writer?.samples?.filter((s) => fits(s.t))) : null, lines = room > (words ? 1 : 0) ? await checkedSheet(ink?.lines?.filter((l) => fits(l.t))) : null;
+  const words = room > 0 ? await learnedSheet(writer?.samples?.filter((s) => fits(s.t) && !isBlank(s.t + s.from))) : null, lines = room > (words ? 1 : 0) ? await checkedSheet(ink?.lines?.filter((l) => fits(l.t) && !isBlank(l.t))) : null;
   const fixes = recentFixes(writer?.fixes, 400).filter(([a, b]) => fits(a + b)).slice(0, max), mixed = confusions(writer?.fixes).filter(([a, b, n]) => n > 1 && fits(a + b));
   const one = ([a, b, n]) => (!a ? `${b} was missed` : !b ? `${a} was read where there is none` : `${a} was read for ${b}`) + ` (${n} times)`;
   const text = (fixes.length ? `\nReadings of this writer that were wrong before, and what the word really was: ${fixes.map(([a, b]) => `${a} → ${b}`).join(" ; ")}\n` : "")
@@ -338,6 +338,43 @@ function wordAt(page, line, x) {
     if (d < near) { near = d; best = i; }
   });
   return best;
+}
+/** Each line's words with where they stand: [[s, box]] in reading order. */
+const boxesOf = (page, line) => placeOrder(line.ai, line.dir).filter((s) => !onlyMarks(line.ai[s])).map((s) => [s, wordBox(page, line, s)]).filter(([, b]) => b);
+const lookCache = new WeakMap(); // by a line's box: {key, looks: Map(s -> look)}
+/** Look at a page's writing, a line at a time so that nothing waits for it. Gives every line its `m`: {l, r: where
+ *  its writing begins and ends, b: the words that stand after a wide gap}. Returns whether anything changed. */
+async function studyPage(page, lines, goOn = () => true) {
+  const known = lines.filter((l) => l.box && l.ai?.length && l.words.length), tall = (median(known.map((l) => l.box.bottom - l.box.top)) / 1000) * page.height, shapes = new Map();
+  for (const l of known) {
+    await new Promise((r) => setTimeout(r)); if (!goOn()) return false;
+    try {
+      const boxes = boxesOf(page, l), shape = lineShape(page, l, boxes), key = l.dir + l.ai.join(" "); if (shape) shapes.set(l, shape);
+      if (lookCache.get(l.box)?.key !== key) lookCache.set(l.box, { key, looks: new Map(boxes.map(([s, b]) => [s, wordLook(page, l, b, tall)])) });
+    } catch (e) { console.warn(e); }
+  }
+  const usual = median([...shapes.values()].flatMap((s) => s.gaps.map((g) => g[0]))); let changed = false;
+  for (const [l, s] of shapes) { const m = { l: s.l, r: s.r, b: s.gaps.filter(([g]) => g > Math.max(20, usual * 4)).map((g) => g[1]) }; if (JSON.stringify(m) !== JSON.stringify(l.m)) { l.m = m; changed = true; } }
+  return changed;
+}
+const lookOf = (line, s) => { const c = lookCache.get(line.box); return c?.key === line.dir + line.ai?.join(" ") ? c.looks.get(s) : null; };
+/** How much of two words is the same letters in the same order: 0 to 1. */
+function sameLetters(a, b) {
+  a = [...a.replace(/[^\p{L}]/gu, "")]; b = [...b.replace(/[^\p{L}]/gu, "")]; let p = new Array(b.length + 1).fill(0);
+  for (const x of a) { const q = [0]; b.forEach((y, j) => q.push(x === y ? p[j] + 1 : Math.max(p[j + 1], q[j]))); p = q; }
+  return (2 * p.at(-1)) / (a.length + b.length || 1);
+}
+/** The words elsewhere on the page that say something else but whose ink looks like this one's, and which share
+ *  letters with it (ink alone finds words of about the same shape that have nothing to do with it), nearest first. */
+function lookAlikes(lines, line, w, most = 2) {
+  const mine = line.box && lookOf(line, w.s), own = wordParts(w.t); if (!mine || onlyMarks(w.t) || [...own.core].length < 2) return [];
+  const best = new Map();
+  for (const l of lines) for (const x of l.words) {
+    if (!l.box || x === w || isUnsure(x) || onlyMarks(x.t) || isBlank(x.t) || hasHebrew(x.t) !== hasHebrew(w.t) || l.words.some((y) => y !== x && y.s === x.s && !onlyMarks(y.t))) continue;
+    const t = wordParts(x.t).core, look = t !== own.core && [...t].length > 1 && sameLetters(t, own.core) >= (Math.min([...t].length, [...own.core].length) < 5 ? 0.6 : 0.5) && lookOf(l, x.s); if (!look) continue;
+    const d = lookApart(mine, look); if (d < 0.34 && d < (best.get(t) ?? 9)) best.set(t, d);
+  }
+  return [...best].sort((a, b) => a[1] - b[1]).slice(0, most).map(([t]) => own.pre + t + own.post);
 }
 /** The box (thousandths of the page) of word number `s` of the line as it was read (`line.ai`), or null. */
 const boxCache = new WeakMap();
