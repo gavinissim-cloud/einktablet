@@ -15,7 +15,7 @@ const rows = he.map((t) => ["R", t]);
   check(/^read,read(,five){2,4}$/.test(five.order) && five.most <= 2 && five.all, "then five choices for every word, after the text", JSON.stringify(five));
   const size = await page.evaluate(async () => (await Promise.all(T.calls.flatMap((x) => x.images).map(async (b) => { const i = await createImageBitmap(b); return i.width * i.height; }))).every((n) => n <= 1.32e6)); check(size, "no picture bigger than Claude looks at");
   // hostile or odd text stays text
-  await page.evaluate(() => { T.rows[0] = ["R", '<img src=x onerror="window.bad=1"> <b>שלום</b>']; }); await page.click(".pg header button"); await page.click("#panel button:has-text('Read this page again')"); await page.click("#boxOk"); await page.waitForTimeout(300); await settled(page);
+  await page.evaluate(() => { T.rows[0] = ["R", '<img src=x onerror="window.bad=1"> <b>שלום</b>']; }); await page.click(".pg header button"); await page.click("#panel button:has-text('Read this page again')"); const n = await page.evaluate(() => T.of("read").length); await page.click("#boxOk"); await page.waitForFunction((n) => T.of("read").length > n, n); await settled(page); await page.waitForSelector(".words");
   check(await page.evaluate(() => !window.bad && !document.querySelector(".words img,.words b") && document.querySelector(".words").textContent.includes("<img")), "an answer is never markup");
   await page.close();
 }

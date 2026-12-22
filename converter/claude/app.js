@@ -139,7 +139,10 @@ async function readPage(doc, page, only, signal, halt) {
   const once = async () => {
     const todo = waiting(), first = page.lines.slice(), at = new Map(todo.map((l) => [first.indexOf(l) + 1, l])), had = new Map(), under = new Map(), found = page.noLines && !only;
     const kept = only ? only.flatMap((l) => (l.old || []).filter((w) => w.ok).map((w) => w.t)) : [];
-    const asRead = (r, box) => { const dir = doc.lang === "mix" ? lineWay(canvas, box, r.words, r.dir) : r.dir; return { dir, words: splitMarks(r.words, dir), ai: r.words.map((w) => w.t) }; };
+    const asRead = (r, box) => {
+      const dir = doc.lang === "mix" ? lineWay(canvas, box, r.words, r.dir) : r.dir, words = lastIsFirst(canvas, box, r.words.map((w) => w.t), dir) ? [r.words.at(-1), ...r.words.slice(0, -1)] : r.words;
+      return { dir, words: splitMarks(words.map((w, s) => ({ ...w, s })), dir), ai: words.map((w) => w.t) };
+    };
     const onLine = (r) => {
       let line = at.get(r.n);
       if (r.after && !found) { // a line the line finder missed, standing under number n
@@ -589,10 +592,12 @@ function renderText() {
   if (!b.hidden) b.replaceChildren(el("span", { textContent: "Some words you changed under Check after editing here aren't in this document." }), el("button", { textContent: "Make the document again from Check", onclick: startOver }));
 }
 async function startOver() {
-  if (state.doc.final && !(await askBox("Make the document again from the checked lines? What you typed in the document itself will be lost.", { ok: "Make it again" }))) { renderText(); return false; }
-  delete state.doc.final; store.save(state.doc); renderText(); return true;
+  const doc = state.doc, here = () => state.doc === doc; // the document may be closed while the question is open
+  if (doc.final && !(await askBox("Make the document again from the checked lines? What you typed in the document itself will be lost.", { ok: "Make it again" }))) { if (here()) renderText(); return false; }
+  if (!docs.has(doc.id)) return false;
+  delete doc.final; store.save(doc); if (here()) renderText(); return true;
 }
-$("flow").onchange = async () => { const doc = state.doc, was = doc.flow; doc.flow = $("flow").value === "flow"; if (doc.final && !(await startOver())) doc.flow = was; store.save(doc); renderText(); };
+$("flow").onchange = async () => { const doc = state.doc, was = doc.flow; doc.flow = $("flow").value === "flow"; if (doc.final && !(await startOver())) doc.flow = was; if (!docs.has(doc.id)) return; store.save(doc); if (state.doc === doc) renderText(); };
 let textTimer = 0;
 function readText() { // what stands in the document now
   textTimer = 0;

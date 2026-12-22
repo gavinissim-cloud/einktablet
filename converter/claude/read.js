@@ -83,7 +83,7 @@ async function lessons(writer, ink, room, { lang, max = 60 } = {}) {
   const one = ([a, b, n]) => (!a ? `${b} was missed` : !b ? `${a} was read where there is none` : `${a} was read for ${b}`) + ` (${n} times)`;
   const text = (fixes.length ? `\nReadings of this writer that were wrong before, and what the word really was: ${fixes.map(([a, b]) => `${a} → ${b}`).join(" ; ")}\n` : "")
     + (mixed.length ? `Letters mistaken in this hand so far: ${mixed.map(one).join(" ; ")}. Look twice at these letters.\n` : "")
-    + (fixes.length ? "This shows which letters get confused in this hand. The same reading can well be right elsewhere: go by the strokes each time.\n" : "");
+    + (fixes.length ? "This shows which letters get confused in this hand. The same reading can well be right elsewhere: go by the strokes each time, and never write a word because it is in this list.\n" : "");
   return { words, lines, text, pictures: [words, lines].filter(Boolean) };
 }
 const LESSON_PICTURES = {
@@ -94,15 +94,16 @@ const LESSON_PICTURES = {
 // ---------- What Claude is asked ----------
 const RULES = {
   exact: `Write exactly what the pen wrote, letter by letter, in the writer's own spelling, grammar and shorthand. Do not correct, complete, expand, translate or smooth anything, and never put in a word because the sentence seems to call for it. If the strokes give a word that is odd or misspelled, write that.
-Use the rest of the writing to learn how this writer forms each letter, and to tell apart letters that look alike in this hand.
-When the same strokes fit more than one reading, take the one that is a real word and belongs there; when a known text is being quoted (Gemara, Rashi, Tosafos, a verse), that is its own wording, as far as the strokes allow it. Hebrew that means nothing, above all several such words in a row, is nearly always misread: go back to it letter by letter before you write it down. But a reading the strokes don't fit is wrong, however well it suits the sentence.`,
+Use the rest of the writing to learn how this writer forms each letter, and to tell apart letters that look alike in this hand; where the strokes and the sense disagree, the strokes win.
+Never guess. Don't write the word you expect there, the wording you remember of a text that is quoted or discussed (Gemara, Rashi, Tosafos, a verse), or the rest of a familiar phrase. Check every word against the ink before you write it down: does it have as many letters as are there, a tall letter (ל) just where a stroke rises, a long one (ן ך ף ץ ק) just where a stroke goes below the line? Does the line have as many words as you give it? A word with letters the ink doesn't show is wrong, however well it suits the sentence.
+Knowing the subject, and that most words are real ones, only helps to choose between readings that fit the strokes equally well. Where you are not sure, give the reading that fits the strokes best and mark it as unsure (below). An honest doubt is useful to the writer; a made-up word is not.`,
   marks: `Copy every mark that was written: " ' ( ) [ ] . , : ; ! ? - – = + and numbers. Add none that wasn't.
-Abbreviations are very common (רש"י, ת"ר, ד"ה, וכו', גמ', ע"ש, א"כ, ר' and thousands more). A short group of letters with a small stroke or two near its end is usually one: write it as written, with ' or ", never spelled out.`,
+Abbreviations are very common (רש"י, ת"ר, ד"ה, וז"ל, עכ"ל, כו"ע, קמ"ל, צ"ע, וא"כ, ע"ש, גמ', תוס', המח', וכו', ר' and thousands more). A short group of letters with a small stroke or two near its end is usually one: write it as written, with ' or ", never spelled out.`,
   unsure: `When the strokes of a word can honestly be read in more than one way, write it as ⟦best|second|third⟧: your best reading first, then up to four others, likeliest first. Every reading must fit those same strokes; not a synonym, not a guess from the sense. One word in each bracket. Do this for every word you would not bet on, and leave the words you are sure of plain.
 If a word can hardly be read at all, still give your best readings of its strokes this way.`,
   letters: `Take care with these in cursive Hebrew:
 - י is only a short tick, often raised; ו is a stroke as tall as the other letters. So דף י. is not דף ו.
-- Two yuds (יי) are two short ticks side by side and look just like ". They are יי where that makes the word (חייב, עיין, דיין, חיים, שייך), and " only where the letters are really an abbreviation (ע"ש, ד"ה, רש"י).
+- Two yuds (יי) are two short ticks side by side and look just like ". They are יי where that makes the word (חייב, עיין, דיין, חיים, שייך), and " where the letters are an abbreviation (ע"ש, ד"ה, וז"ל, עכ"ל).
 - Easily taken for each other: ב כ פ ; ד ר ך, and a ד with a curl for ק ; ה ח ת ; נ ג ; ז ו ן ; ס ם ט ; ע צ ש ; א and מ or לא ; ל and a tall mark. A small first letter (ש, ל, מ, ד, ה, ב) is easily overlooked.`,
   extras: `Leave out words the writer crossed out. Put a word written above the line where it belongs in the line.`,
 };
@@ -115,10 +116,10 @@ function linesPrompt({ lang, items, sheets, overview, learned, ruler, kept, firs
   if (learned?.words) pics.push(LESSON_PICTURES.words);
   if (learned?.lines) pics.push(LESSON_PICTURES.lines);
   const letters = lang === "he"
-    ? `The page is in Hebrew handwriting, usually cursive (ktav), often Torah study notes: Hebrew, Aramaic, or Yiddish. Use only Hebrew letters, numbers and marks, unless a word is plainly written in English letters. Every line is written right to left: R.`
+    ? `The page is in Hebrew handwriting, usually cursive (ktav), often Torah study notes: Hebrew, Aramaic, or Yiddish. Use only Hebrew letters, numbers and marks, unless a word is plainly written in English letters. Every line is written right to left: R. Read each from its right edge, also when its first word stands alone there with a wide gap after it (often the end of the sentence above, like עכ"ל): that word comes first.`
     : `The page mixes English and Hebrew handwriting (Hebrew usually cursive), often Torah study notes: English sentences with Hebrew or Aramaic words and phrases in them. Use only English letters, Hebrew letters, numbers and marks. Write each word in the alphabet it is written in; never translate or transliterate. A word in the middle of an English line that makes no English word is very likely Hebrew.
 For each line say which way it was written: L for a line written left to right, R for one written right to left. An English sentence that quotes Hebrew is L, even when most of its words are Hebrew: a line that starts at the left with an English word is L. R is for a line that begins at the right edge with Hebrew.
-Write the words in the order they are read. In an L line, a Hebrew phrase of several words is read from its right end: write its rightmost word first. In an R line, an English phrase is read from its left end.
+Write the words in the order they are read. In an L line, a Hebrew phrase of several words is read from its right end: write its rightmost word first. In an R line, an English phrase is read from its left end, and a word that stands alone at the right edge, before a wide gap, comes first.
 Attach each mark to the word it belongs to: דף ו: and "כיצד" and [עיין תוס'].`;
   return `Read this handwriting for the person who wrote it. They need to know what the page says, not what it should say.
 
@@ -145,7 +146,7 @@ where top and bottom are where the line's writing begins and ends on the blue ru
 For example:
 #${nums[0]} ${lang === "he" ? `R הלך ⟦אצל|אצלו⟧ וכו' שם` : `L They went to ⟦אצל|אצלו⟧ וכו' and ⟦then|there⟧ left`}
 For a cut-out with no writing in it, or only crossed-out writing: #number -
-If one cut-out clearly holds two full lines of writing, give two rows with the same number, the upper line first. If it holds parts of two separate columns (a drawn divider or a wide gap between them), give each column's part its own row with that number, ${lang === "he" ? "the right column first" : "in the order they are read"}.${overview && (first || last || whole) ? `
+If one cut-out clearly holds two full lines of writing, give two rows with the same number, the upper line first. If it holds parts of two separate columns (a drawn divider, or a gap that goes on down the page between them), give each column's part its own row with that number, ${lang === "he" ? "the right column first" : "in the order they are read"}.${overview && (first || last || whole) ? `
 The lines were cut out by a simple program that can miss some. When you have read them, look over the whole page ${first && last ? "" : first ? `from its top to line ${nums.at(-1)} ` : last ? `from line ${nums[0]} to its bottom ` : `between line ${nums[0]} and line ${nums.at(-1)} `}for lines of writing that are in none of the cut-outs. Give each its own row at the end, with the number of the line it stands under and a plus sign: #${nums[0]}+ ${lang === "he" ? "R" : "R or L"} the line's words. ${first ? "(#0+ for one above line 1.) " : ""}Usually there are none.` : ""}`}`;
 }
 const LETTERS = {
@@ -183,7 +184,8 @@ ${learned?.text || ""}
 For every numbered word, find it in the picture, look at its strokes afresh, and give the five other words they are likeliest to be if that reading is wrong, likeliest first.
 ${CHOICE_RULES(lang)}
 - All five different from each other and from the reading.
-If, looking again, the strokes clearly fit your first choice better than the reading, put ! right after the word's number. Only then: most readings are right.
+The words stand in the picture in this order; words that are crossed out there are not in the list.
+Some readings may be guesses from the sense. If, looking again, a reading doesn't fit the strokes (it has letters the ink doesn't show, or too many or too few, and your first choice clearly fits better), put ! right after the word's number. Only then: most readings are right.
 
 Answer with one row for each of the ${count} numbered words, in order, and nothing else: its number, then its five choices with | between them. For example:
 ${lines[0].n}.${k + 1} ${lang === "he" ? "אחר|אחד|אחז|אתר|אמר" : "then|than|them|thin|when"}`;
@@ -320,6 +322,13 @@ function lineWay(page, box, words, said) {
   try { const l = box && fit("L"), r = box && fit("R"); if (l != null && r != null && Math.abs(l - r) > 0.06) return l < r ? "L" : "R"; } catch (e) { console.warn(e); }
   return hasLatin(first) ? "L" : said || mainWay(t.join(" "));
 }
+/** Is the last word of a Hebrew line really its first? A word alone at the right edge with a wide gap
+ *  after it (the end of the sentence above) is sometimes read last. The ink shows where it stands. */
+function lastIsFirst(page, box, t, dir) {
+  if (!box || dir !== "R" || t.length < 6 || t.some(hasLatin) || onlyMarks(t.at(-1))) return false;
+  const fit = (t) => placeWords(page, box, t.filter((x) => !onlyMarks(x)))?.cost ?? 9;
+  try { const turned = fit([t.at(-1), ...t.slice(0, -1)]); return turned < -0.15 && fit(t) - turned > 0.2; } catch (e) { console.warn(e); return false; }
+}
 /** The number of the line's word that stands at `x` (thousandths of the page), or -1. */
 function wordAt(page, line, x) {
   let best = -1, near = 1e9;
@@ -335,11 +344,13 @@ const boxCache = new WeakMap();
 function wordBox(page, line, s) {
   if (!line.box || !line.ai?.length) return null;
   const words = line.ai, order = placeOrder(words, line.dir).filter((i) => !onlyMarks(words[i]) || words.length === 1);
+  let c = boxCache.get(line.box);
+  const key = line.dir + words.join(" ");
+  if (!c || c.page !== page || c.key !== key) { c = { page, key, boxes: null, turned: lastIsFirst(page, line.box, words, line.dir) }; boxCache.set(line.box, c); }
+  if (c.turned) order.unshift(order.pop());
   let at = order.indexOf(s);
   for (let d = 1; at < 0 && d < words.length; d++) at = Math.max(order.indexOf(s - d), order.indexOf(s + d)); // a mark by itself: the word beside it
   if (at < 0) return null;
-  let c = boxCache.get(line.box);
-  const key = line.dir + words.join(" ");
-  if (!c || c.page !== page || c.key !== key) { c = { page, key, boxes: null }; try { c.boxes = placeWords(page, line.box, order.map((i) => words[i])); } catch (e) { console.warn(e); } boxCache.set(line.box, c); }
-  return c.boxes?.[at] || null;
+  if (!c.boxes) { try { c.boxes = placeWords(page, line.box, order.map((i) => words[i])) || []; } catch (e) { console.warn(e); c.boxes = []; } }
+  return c.boxes[at] || null;
 }

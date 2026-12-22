@@ -61,7 +61,13 @@ const standing = (page, n) => page.evaluate((n) => [...document.querySelectorAll
   await page.click("#tabCheck"); await word(page, "גדול").click(); await page.fill("#say", "גדולה"); await page.keyboard.press("Enter"); await page.click("#tabText");
   check(await para.nth(3).textContent() === "ובכן כך אמר שומן גדולה", "a word fixed under Check goes into the edited document"); check(await page.locator("#behind").isHidden(), "nothing is missing from it");
   await para.nth(1).click(); await page.keyboard.press("Home"); await page.keyboard.press("Delete"); await page.waitForTimeout(500); await page.click("#tabCheck"); await word(page, "שנו").click(); await page.fill("#say", "שנינו"); await page.keyboard.press("Enter"); await page.click("#tabText");
-  check(await page.locator("#behind").isVisible(), "says so when a change can't be carried over"); await page.click("#behind button"); await page.click("#boxOk"); check(await para.count() === 6 && (await para.nth(1).textContent()).startsWith("לא שנינו"), "and can be made again");
+  check(await page.locator("#behind").isVisible(), "says so when a change can't be carried over"); await page.click("#behind button"); await page.click("#boxOk"); await page.waitForFunction(() => !state.doc.final && document.querySelectorAll("#page p").length === 6, null, { timeout: 5000 }).catch(() => {}); check(await para.count() === 6 && (await para.nth(1).textContent()).startsWith("לא שנינו"), "and can be made again");
+  { // the document is closed while that question is open
+    await para.nth(1).click(); await page.keyboard.press("End"); await page.keyboard.type(" עוד"); await page.waitForTimeout(500); const id = await page.evaluate(() => state.doc.id);
+    for (const how of ["again", "flow"]) { await page.evaluate((how) => { if (how === "again") startOver(); else { $("flow").value = "flow"; $("flow").onchange(); } }, how); await page.waitForSelector("#box[open]"); await page.evaluate(() => { const d = state.doc; state.doc = null; window.held = d; }); await page.keyboard.press("Escape"); await page.waitForTimeout(150); await page.evaluate(() => { state.doc = window.held; renderText(); }); }
+    check(await page.evaluate((id) => docs.get(id).final.paras[1].text.endsWith("עוד") && !docs.get(id).flow, id), "closed while it asks: nothing breaks or is lost");
+    await page.evaluate(async () => { delete state.doc.final; store.save(state.doc); renderText(); });
+  }
   // files
   await page.click("#word"); await page.click("#plain"); await page.waitForFunction(() => T.saved.length === 2); const [w, t] = await page.evaluate(() => T.saved);
   check(w.filename === "notes.docx" && t.filename === "notes.txt" && t.data.startsWith("\ufeffאמר רבא בר רב הוני\nלא שנינו"), "a Word file and a text file", t.data);

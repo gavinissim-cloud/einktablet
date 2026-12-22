@@ -370,17 +370,31 @@ function penInk(page, box, all = false) {
   for (let b = bw - 1; b > bw * 0.55; b--) if (col[b] < light * 0.86 && col[b] < Math.max(col[b - 1] || 0, col[b - 2] || 0) * 0.9) to = Math.max(0, b * S - 22);
   if (hist.length < 30) return null;
   hist.sort((p, q) => p - q);
-  const thr = Math.max(0.16, hist[Math.floor(hist.length * 0.9)] * 0.48), ink = new Uint8Array(W * H);
+  // Ink is about half as dark as the pen's strokes are: judged column by column, so that one blackened
+  // word doesn't make the rest look faint.
+  const most = []; for (let x = 0; x < W; x++) { let m = 0; for (let y = 4; y < H - 4; y++) if (dark[y * W + x] > m) m = dark[y * W + x]; if (m > 0.12) most.push(m); }
+  most.sort((p, q) => p - q);
+  const thr = Math.max(0.16, Math.min(hist[Math.floor(hist.length * 0.9)] * 0.48, (most[Math.floor(most.length * 0.7)] || 1) * 0.5)), ink = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) ink[i] = dark[i] > thr && (all || (i % W >= from && i % W < to)) ? 1 : 0;
-  // Printed lines across: thin, and far longer than any stroke. Small breaks in them don't matter.
-  const ruled = new Int16Array(W).fill(-99);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W;) {
-    if (!ink[y * W + x]) { x++; continue; }
-    let e = x, hole = 0; for (let k = x; k < W && hole < 3; k++) { if (ink[y * W + k]) { e = k; hole = 0; } else hole++; }
-    if (e - x > 70) for (let k = x; k <= e; k++) { let up = 0, dn = 0; while (up < 7 && y - up - 1 >= 0 && ink[(y - up - 1) * W + k] === 1) up++; while (dn < 7 && y + dn + 1 < H && ink[(y + dn + 1) * W + k] === 1) dn++; if (ink[y * W + k] && up + dn + 1 <= 7) { ink[y * W + k] = 2; ruled[k] = y; } }
-    x = e + 1;
-  }
-  for (let i = 0; i < W * H; i++) if (ink[i] === 2) ink[i] = 0;
+  // The strokes, each a connected piece of ink; and how dark this pen writes. Much fainter strokes
+  // show through from the back of the paper.
+  const strokes = () => {
+    const seen = new Uint8Array(W * H), stack = [], pieces = [];
+    for (let i = 0; i < W * H; i++) {
+      if (!ink[i] || seen[i]) continue;
+      const own = []; seen[i] = 1; stack.push(i); let l = W, r = 0, t = H, b = 0;
+      while (stack.length) {
+        const p = stack.pop(), x = p % W, y = (p - x) / W; own.push(p); if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, q = Y * W + X; if (X >= 0 && X < W && Y >= 0 && Y < H && ink[q] && !seen[q]) { seen[q] = 1; stack.push(q); } }
+      }
+      const d = own.map((q) => dark[q]).sort((p, q) => p - q); pieces.push({ own, l, r, t, b, d: d[Math.floor(d.length * 0.8)] });
+    }
+    const by = pieces.filter((p) => p.own.length > 40).map((p) => p.d).sort((p, q) => p - q);
+    return { pieces, pen: by.length ? Math.min(by[Math.floor(by.length * 0.85)], by[by.length >> 1] * 1.4) : 0 };
+  };
+  // Printed lines across, followed along their bends.
+  const ruled = new Int16Array(W).fill(-99), inkOf = strokes(); let pen = inkOf.pen, pieces = inkOf.pieces;
+  if (printedLines({ ink, dark, pen, W, H, ruled })) ({ pieces, pen } = strokes());
   // How the line slopes, from the printed lines: up and down are measured along it.
   const steps = []; for (let x = 0; x + 40 < W; x += 5) if (ruled[x] > 0 && ruled[x + 40] > 0 && Math.abs(ruled[x + 40] - ruled[x]) < 7) steps.push((ruled[x + 40] - ruled[x]) / 40);
   const slope = steps.length > 8 ? steps.sort((a, b) => a - b).slice(steps.length >> 2, Math.ceil(steps.length * 0.75)).reduce((a, b, _, s) => a + b / s.length, 0) : 0, tilt = (x) => slope * (x - W / 2);
@@ -395,19 +409,8 @@ function penInk(page, box, all = false) {
     for (let y = H - 2; y < H; y++) for (let d = -5; d <= 5; d++) if (x + d >= 0 && x + d < W) ink[y * W + x + d] = 0;
     margins.push(x0);
   }
-  // The strokes, each a connected piece of ink.
-  const seen = new Uint8Array(W * H), cols = new Float32Array(W), top = new Int16Array(W).fill(H), low = new Int16Array(W).fill(-1), stack = [], pieces = [];
-  for (let i = 0; i < W * H; i++) {
-    if (!ink[i] || seen[i]) continue;
-    const own = []; seen[i] = 1; stack.push(i); let l = W, r = 0, t = H, b = 0;
-    while (stack.length) {
-      const p = stack.pop(), x = p % W, y = (p - x) / W; own.push(p); if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, q = Y * W + X; if (X >= 0 && X < W && Y >= 0 && Y < H && ink[q] && !seen[q]) { seen[q] = 1; stack.push(q); } }
-    }
-    const d = own.map((q) => dark[q]).sort((p, q) => p - q); pieces.push({ own, l, r, t, b, d: d[Math.floor(d.length * 0.8)] });
-  }
-  // How dark this pen writes. Much fainter strokes show through from the back of the paper.
-  const by = pieces.filter((p) => p.own.length > 40).map((p) => p.d).sort((p, q) => p - q), pen = by.length ? by[Math.floor(by.length * 0.85)] : 0;
+  if (margins.length) ({ pieces, pen } = strokes());
+  const cols = new Float32Array(W), gone = new Float32Array(W), black = new Uint8Array(W), top = new Int16Array(W).fill(H), low = new Int16Array(W).fill(-1), crossed = all ? null : crossedOut({ pieces, ink, dark, pen, W, H });
   for (const p of pieces) {
     const w = p.r - p.l + 1, h = p.b - p.t + 1;
     if (p.own.length < 6) continue; // dust
@@ -417,7 +420,8 @@ function penInk(page, box, all = false) {
     if (h > 88 && w < 22) { margins.push(p.l); continue; } // a margin line, or the page's edge
     if (h < 7 && w > 45) continue; // left over from a printed line
     const dy = tilt((p.l + p.r) / 2); if ((p.t < 3 && p.b - dy < 34) || (p.b > H - 4 && p.t - dy > 68)) continue; // the lines above and below
-    for (const q of p.own) { const x = q % W, y = (q - x) / W; cols[x]++; if (y < top[x]) top[x] = y; if (y > low[x]) low[x] = y; }
+    const out = crossed.not.has(p); if (!out && crossed.perhaps.has(p)) black.fill(1, p.l, p.r + 1);
+    for (const q of p.own) { const x = q % W, y = (q - x) / W; cols[x]++; if (out) { gone[x]++; continue; } if (y < top[x]) top[x] = y; if (y > low[x]) low[x] = y; }
   }
   const runs = [];
   for (let x = 0; x < W;) { if (!cols[x]) { x++; continue; } const s = x; while (x < W && cols[x]) x++; runs.push([s, x]); }
@@ -430,7 +434,129 @@ function penInk(page, box, all = false) {
     const dy = tilt((l + r) / 2);
     if (n <= 60 || (b - t < 4 && r - l > 40) || b - dy < 22 || t - dy > 74 || (r - l < 16 && (end ? W - r : l) < 60) || (r - l < 45 && b - t > 72) || (r - l < 30 && margins.some((m) => m > l - 25 && m < r + 25))) { runs.splice(end ? runs.length - k : 0, k); again = true; }
   }
-  return runs.length ? { cols, runs, w: W, scale, x0 } : null;
+  return runs.length ? { cols, runs, w: W, scale, x0, black, ...(all ? {} : letterShapes({ cols, gone, black, top, low, runs, W, H, nib: crossed.nib })) } : null;
+}
+/**
+ * Rub the paper's printed lines out of `ink`: long thin lines that run across, straight or in a slow
+ * bend, fainter than the pen or going on far past any pen stroke. Where writing crosses one, the
+ * writing stays. Notes their height in `ruled`. Returns whether there were any.
+ */
+function printedLines({ ink, dark, pen, W, H, ruled }) {
+  const LEAST = 90, best = new Float32Array(W * H), came = new Int8Array(W * H), val = new Float32Array(W * H), past = new Uint8Array(W * H); let found = 0;
+  // How well a line through each point would lie on thin ink.
+  const weigh = (x) => { for (let y = 0; y < H;) { if (!ink[y * W + x]) { val[y * W + x] = -1; y++; continue; } let e = y; while (e < H && ink[e * W + x]) e++; const v = e - y <= 7 ? 1 : 0.15; for (let k = y; k < e; k++) val[k * W + x] = past[k * W + x] ? -1 : v; y = e; } };
+  for (let x = 0; x < W; x++) weigh(x);
+  for (let round = 0; round < 8; round++) {
+    let top = 0, end = -1;
+    for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) {
+      const q = y * W + x; let b = 0, c = 9;
+      if (x) for (let d = -1; d <= 1; d++) { const Y = y + d; if (Y < 0 || Y >= H) continue; const v = best[Y * W + x - 1] - (d ? 0.25 : 0); if (v > b) { b = v; c = d; } }
+      best[q] = Math.max(0, b + val[q]); came[q] = best[q] > 0 ? c : 9; if (best[q] > top) { top = best[q]; end = q; }
+    }
+    if (top < LEAST * 0.7) break;
+    const path = []; for (let q = end; ;) { const x = q % W, y = (q - x) / W; path.push([x, y]); if (came[q] === 9 || !x) break; q = (y + came[q]) * W + x - 1; }
+    path.reverse();
+    // Only as far as it runs smoothly: a pen's letters wander up and down.
+    const n = path.length, sum = [0]; for (const [, y] of path) sum.push(sum.at(-1) + y);
+    const flat = path.map(([, y], i) => { const r = Math.min(22, i, n - 1 - i), a = i - r, b = i + r + 1; return Math.abs((sum[b] - sum[a]) / (b - a) - y) < 1.8; });
+    let from = 0, to = 0; for (let i = 0; i < n;) { if (!flat[i]) { i++; continue; } let e = i, bad = 0; for (let k = i; k < n && bad < 6; k++) if (flat[k]) { e = k; bad = 0; } else bad++; if (e - i > to - from) { from = i; to = e; } i = e + 1; }
+    const part = path.slice(from, to + 1), on = part.filter(([x, y]) => ink[y * W + x]), shade = on.map(([x, y]) => { let d = 0; for (let k = -2; k <= 2; k++) if (y + k >= 0 && y + k < H) d = Math.max(d, dark[(y + k) * W + x]); return d; }).sort((a, b) => a - b)[on.length >> 1];
+    const printed = part.length > LEAST && on.length > part.length * (shade < pen * 0.62 && part.length > 260 ? 0.5 : 0.8) && (shade < pen * 0.74 || part.length > Math.max(260, W * 0.4));
+    for (const [x, y] of printed ? part : path) {
+      let a = y, b = y; while (a > 0 && ink[(a - 1) * W + x] && y - a < 9) a--; while (b < H - 1 && ink[(b + 1) * W + x] && b - y < 9) b++;
+      if (!printed) { for (let k = a; k <= b; k++) { past[k * W + x] = 1; val[k * W + x] = -1; } continue; } // a pen's stroke: look past it
+      ruled[x] = y; for (let k = a; k <= b; k++) if (shade >= pen * 0.74 ? b - a < 7 : (b - a < 7 || Math.abs(k - y) < 4) && dark[k * W + x] < (b - a < 5 ? Math.max(0.78 * pen, shade * 1.22) : 0.68 * pen)) ink[k * W + x] = 0; else past[k * W + x] = 1;
+      weigh(x);
+    }
+    if (printed) found++;
+  }
+  return found > 0;
+}
+/**
+ * The pieces of ink in a line that are no writing: {not, perhaps: Sets of pieces, nib: the pen's
+ * thickness}. A word crossed out has long flat strokes through its letters. Blackened ink is perhaps
+ * one, a blot, or the shadow of a punched hole, but it can be a word written over again. An
+ * underline is only rubbed out: its word stands.
+ */
+function crossedOut({ pieces, ink, dark, pen, W, H }) {
+  const not = new Set(), perhaps = new Set(), D = new Uint8Array(W * H), at = (x, y) => (x >= 0 && y >= 0 && x < W && y < H ? D[y * W + x] : 0); // D: how deep inside the ink
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (ink[y * W + x]) D[y * W + x] = 1 + Math.min(at(x - 1, y), at(x, y - 1), at(x - 1, y - 1), at(x + 1, y - 1));
+  for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) if (ink[y * W + x]) D[y * W + x] = Math.min(at(x, y), 1 + Math.min(at(x + 1, y), at(x, y + 1), at(x + 1, y + 1), at(x - 1, y + 1)));
+  let area = 0, edge = 0; for (const p of pieces) if (p.own.length > 40) for (const q of p.own) { area++; if (D[q] === 1) edge++; }
+  const nib = Math.max(2, (2 * area) / Math.max(1, edge)); // the pen's usual thickness
+  for (const p of pieces) {
+    const w = p.r - p.l + 1, h = p.b - p.t + 1; if (w < nib * 4 || h < nib * 1.6 || p.d < pen * 0.66) continue;
+    let solid = 0; for (const q of p.own) if (2 * D[q] - 1 > 2 * nib && dark[q] > pen * 0.7) solid++;
+    if (solid > nib * nib * 1.9) perhaps.add(p);
+    if (w < nib * 11) continue;
+    for (let again = 0; again < 4; again++) {
+      const on = new Set(p.own), mid = (p.l + p.r) / 2; let flat = 0, best = null; // the longest straight flat stroke
+      for (let s = -0.2; s <= 0.201; s += 0.04) for (let y = p.t - 3; y <= p.b + 3; y++) {
+        let run = 0, hole = 0, from = 0;
+        for (let x = p.l; x <= p.r; x++) {
+          const Y = Math.round(y + s * (x - mid)), q = Y * W + x;
+          if (Y >= 0 && Y < H && on.has(q) && dark[q] > pen * 0.66) { if (!run) from = x; run += 1 + hole; hole = 0; if (run > flat) { flat = run; best = { s, y, from, to: x }; } } else if (run && ++hole > 2) { run = 0; hole = 0; }
+        }
+      }
+      if (!best || flat < nib * 11) break;
+      let up = 0, down = 0; const reach = Math.round(nib * 5.5), at = (x) => Math.round(best.y + best.s * (x - mid));
+      for (let x = best.from; x <= best.to; x++) {
+        const Y = at(x); let gap = false;
+        for (let k = 1; k <= reach; k++) if (Y - k < 0 || !ink[(Y - k) * W + x]) gap = true; else if (gap) { up++; break; }
+        for (let k = Math.ceil(nib * 1.2); k <= reach; k++) if (Y + k < H && ink[(Y + k) * W + x]) { down++; break; }
+      }
+      up /= flat; down /= flat;
+      if (flat > nib * 16 ? down > 0.35 || (up > 0.3 && down > 0.2) : up > 0.5 && down > 0.7) { not.add(p); break; }
+      if (flat < nib * 16 || down > 0.2) break;
+      // An underline: rubbed out from there on both ways, for as long as it goes on (it may bend).
+      const line = new Set(), rub = (x, y) => { for (let k = -Math.ceil(nib); k <= Math.ceil(nib); k++) line.add((y + k) * W + x); };
+      for (let x = best.from; x <= best.to; x++) rub(x, at(x));
+      for (const [x0, step] of [[best.from, -1], [best.to, 1]]) for (let x = x0 + step, y = at(x0), hole = 0; x >= p.l && x <= p.r && hole < 5; x += step) {
+        const d = [0, 1, -1, 2, -2].find((d) => on.has((y + d) * W + x)); if (d === undefined) { hole++; continue; }
+        let a = y + d, b = a; while (on.has((a - 1) * W + x) && b - a < nib * 6) a--; while (on.has((b + 1) * W + x) && b - a < nib * 6) b++;
+        hole = 0; if (b - a < nib * 2.2) { y = Math.round((a + b) / 2); rub(x, y); } // (else a letter crosses it)
+      }
+      p.own = p.own.filter((q) => !line.has(q));
+      if (p.own.length < 6) break;
+      let t = H, b = 0; for (const q of p.own) { const y = Math.floor(q / W); if (y < t) t = y; if (y > b) b = y; } p.t = t; p.b = b;
+    }
+  }
+  return { not, perhaps, nib };
+}
+/**
+ * What the ink of a line looks like, column by column: {none: 1 where it is no word (crossed out with
+ * nothing written over it, or a comma standing alone), tall, deep: 1 at each stroke that rises above
+ * the letters (ל, b, h) or goes below them (ן, ק, p, y)}.
+ */
+function letterShapes({ cols, gone, black, top, low, runs, W, H, nib }) {
+  const none = new Uint8Array(W), tall = new Uint8Array(W), deep = new Uint8Array(W), at = [];
+  for (let x = 0; x < W;) { // each crossed out stretch
+    if (!gone[x]) { x++; continue; }
+    let e = x, over = 0; while (e < W && gone[e]) { if (low[e] >= 0) over++; e++; }
+    (over < (e - x) * 0.25 ? none : black).fill(1, x, e); x = e;
+  }
+  for (let x = 0; x < W; x++) if (low[x] >= 0 && !none[x]) at.push(x);
+  if (at.length < 20) return { none, tall, deep };
+  const share = (a, k) => a.sort((p, q) => p - q)[Math.min(a.length - 1, Math.floor(a.length * k))];
+  // The letters' own top and foot, around each place (the line may bend).
+  const STEP = 40, tops = [], feet = []; let all = [];
+  for (let x = 0; x < W + STEP; x += STEP) { let near = at.filter((c) => Math.abs(c - x) < 95); if (near.length < 60) near = at.filter((c) => Math.abs(c - x) < 170); tops.push(near.length > 25 ? share(near.map((c) => top[c]), 0.4) : null); feet.push(near.length > 25 ? share(near.map((c) => low[c]), 0.62) : null); if (near.length > 25) all.push(feet.at(-1) - tops.at(-1)); }
+  if (!all.length) return { none, tall, deep };
+  const size = Math.max(nib * 3, share(all, 0.5)), put = (on, mark) => { for (let x = 0; x < W;) { if (!on(x)) { x++; continue; } let e = x, hole = 0, n = 0, high = 0; for (let k = x; k < W && hole < 4; k++) if (on(k)) { e = k; n++; hole = 0; high = Math.max(high, low[k] - top[k]); } else hole++; if (n > 1 && high > size * 0.6) mark[(x + e) >> 1] = 1; x = e + 1; } };
+  const T = (x) => tops[Math.round(x / STEP)], F = (x) => feet[Math.round(x / STEP)];
+  put((x) => low[x] >= 0 && T(x) != null && top[x] < T(x) - size * 0.6, tall); put((x) => low[x] >= 0 && F(x) != null && low[x] > F(x) + size * 0.6, deep);
+  for (const [s, e] of runs) { // a dash by itself (short, flat, at the letters' middle), a comma, a dot
+    if (e - s > size * 2.2 || none[s] || T(s) == null) continue; let t = H, b = -1; for (let x = s; x < e; x++) { t = Math.min(t, top[x]); b = Math.max(b, low[x]); }
+    if (t > F(s) + size * 0.3 || (e - s < size * 0.6 && b - t < size * 0.7 && t > F(s) - size * 0.35 && (b > F(s) + size * 0.15 || b - t < nib * 1.5))) { none.fill(1, s, e); continue; }
+    if (e - s < nib * 2.5) continue;
+    if (b - t < Math.max(nib * 2.2, (e - s) * 0.45) && t > T(s) + size * 0.1 && b < F(s) + size * 0.15) black.fill(1, s, e); // (perhaps: it can be inside a word)
+  }
+  return { none, tall, deep };
+}
+/** How many strokes of a word rise above the letters, and go below them: [[fewest, most], [fewest, most]]. */
+function wordShape(t) {
+  const n = (re) => (t.match(re) || []).length, up = n(/[לbdfhkl]/g), down = n(/[ןךףץקgpqyj]/g);
+  return [[up, up + n(/["'׳״tijA-Z0-9()[\]!?]/g)], [down, down + n(/[,;fzQ()[\]]/g)]];
 }
 /** How wide a word is when written, roughly, in letters. */
 function writtenWidth(t) {
@@ -444,10 +570,16 @@ function writtenWidth(t) {
  * should get about the width its letters need. Ink that is no word here (crossed out, a drawing)
  * can be passed over.
  */
+const inkCache = new WeakMap(); // by the line's box: its ink is looked at once
 function placeWords(page, box, words) {
-  const pen = penInk(page, box); if (!pen || !words.length) return null;
-  const { runs, cols, w: W } = pen, need = words.map(writtenWidth), N = words.length;
-  const L = runs[0][0], R = runs.at(-1)[1], unit = Math.max(4, Math.min(90, (R - L) / (need.reduce((a, b) => a + b, 0) + 0.7 * (N - 1))));
+  let kept = inkCache.get(box); if (kept?.page !== page) inkCache.set(box, (kept = { page, pen: penInk(page, box) }));
+  const pen = kept.pen; if (!pen || !words.length) return null;
+  const { runs, cols, w: W } = pen, need = words.map(writtenWidth), shape = words.map(wordShape), N = words.length;
+  const adder = (a) => { const s = new Float64Array(W + 1); for (let x = 0; x < W; x++) s[x + 1] = s[x] + a[x]; return s; }, none = adder(pen.none), black = adder(pen.black), tall = adder(pen.tall), deep = adder(pen.deep);
+  const off = (n, [least, most]) => (n < least ? least - n : n > most ? n - most : 0);
+  // How wide a letter is here. A gap much wider than others in the line is no measure of that.
+  const L = runs[0][0], R = runs.at(-1)[1], letters = need.reduce((a, b) => a + b, 0) + 0.7 * (N - 1); let unit = 90;
+  for (let k = 0; k < 3; k++) { let long = R - L - none[W]; if (k) for (let i = 1; i < runs.length; i++) long -= Math.max(0, runs[i][0] - runs[i - 1][1] - unit * 2.5); unit = Math.max(4, Math.min(90, long / letters)); }
   // Places where one word may end and the next begin, from the right: {a: right side, b: left side}.
   const cuts = [{ a: R, b: R }];
   for (let i = runs.length - 1; i >= 0; i--) {
@@ -459,19 +591,22 @@ function placeWords(page, box, words) {
   }
   const C = cuts.length, cost = Array.from({ length: N + 1 }, () => new Float64Array(C).fill(1e9)), from = Array.from({ length: N + 1 }, () => new Array(C).fill(null));
   cost[0][0] = 0;
-  const sum = new Float64Array(W + 1); for (let x = 0; x < W; x++) sum[x + 1] = sum[x] + cols[x];
+  const sum = adder(cols);
   const gaps = new Uint16Array(W + 1); for (let x = 0; x < W; x++) gaps[x + 1] = gaps[x] + (cols[x] ? 0 : 1);
   const thick = (l, r) => (sum[r] - sum[l]) / Math.max(1, r - l), usual = runs.map(([s, e]) => thick(s, e)).sort((a, b) => a - b)[runs.length >> 1];
   const gain = (j) => { if (j === C - 1) return 0; const c = cuts[j], gap = (c.a - c.b) / unit; return c.forced !== undefined ? -0.55 - c.forced * 0.5 : Math.min(1.1, gap * 1.1) - 0.25; };
   for (let j = 1; j < C; j++) for (let i = j - 1; i >= 0; i--) {
     const wide = (cuts[i].b - cuts[j].a) / unit; if (wide > 24) break; if (wide <= 0) continue;
-    const g = gain(j), l = cuts[j].a, r = cuts[i].b, much = thick(l, r) / usual;
+    const g = gain(j), l = cuts[j].a, r = cuts[i].b, much = thick(l, r) / usual, gone = (none[r] - none[l]) / (r - l), dark = (black[r] - black[l]) / (r - l), ups = tall[r] - tall[l], downs = deep[r] - deep[l];
     // crossed out: thick with ink, or one long unbroken scribble
-    const pass = wide > 1.5 && much > 1.45 ? 0.35 : wide > 2.2 && much > 1.2 && gaps[r] === gaps[l] ? 0.6 : 1.1 + wide * 0.35;
+    const pass = gone > 0.3 ? 0.1 + wide * (1 - gone) * 0.7 : dark > 0.5 ? 0.25 + wide * (1 - dark) * 0.7 : wide > 1.5 && much > 1.45 ? 0.35 : wide > 2.2 && much > 1.2 && gaps[r] === gaps[l] ? 0.6 : 1.1 + wide * 0.35;
     for (let n = 0; n <= N; n++) {
       if (cost[n][i] > 1e8) continue;
       const skip = cost[n][i] + pass - g * 0.5; if (skip < cost[n][j]) { cost[n][j] = skip; from[n][j] = [n, i]; } // no word of ours
-      if (n < N) { const off = Math.log((wide + 0.35) / (need[n] + 0.35)), k = cost[n][i] + off * off * (1 + Math.min(4, need[n]) * 0.6) - g; if (k < cost[n + 1][j]) { cost[n + 1][j] = k; from[n + 1][j] = [n, i]; } }
+      if (n < N) {
+        const size = Math.log((wide * (1 - gone) + 0.35) / (need[n] + 0.35)), looks = Math.min(1.1, 0.4 * off(ups, shape[n][0]) + 0.3 * off(downs, shape[n][1]));
+        const k = cost[n][i] + size * size * (1 + Math.min(4, need[n]) * 0.6) + looks - g + gone * 2; if (k < cost[n + 1][j]) { cost[n + 1][j] = k; from[n + 1][j] = [n, i]; }
+      }
     }
   }
   if (cost[N][C - 1] > 1e8) return null;
