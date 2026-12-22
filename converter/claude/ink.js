@@ -411,20 +411,21 @@ function penInk(page, box, all = false) {
   }
   if (margins.length) ({ pieces, pen } = strokes());
   const dots = [], cols = new Float32Array(W), gone = new Float32Array(W), black = new Uint8Array(W), top = new Int16Array(W).fill(H), low = new Int16Array(W).fill(-1), crossed = all ? null : crossedOut({ pieces, ink, dark, pen, W, H });
-  for (const p of pieces) {
+  const pale = []; // strokes a little lighter than this pen's
+  const take = (p) => {
     const w = p.r - p.l + 1, h = p.b - p.t + 1;
-    if (p.own.length < 6) continue; // dust
-    if (all) { for (const q of p.own) cols[q % W]++; continue; }
-    if (p.d < pen * 0.66) continue;
-    if (h < 8 && w < 46) { const far = h < 5 ? 250 : 30; let on = false; for (let x = Math.max(0, p.l - far); x < Math.min(W, p.r + far) && !on; x++) on = Math.abs(ruled[x] - (p.t + p.b) / 2) < 5; if (on) continue; } // a piece of a broken printed line
-    if (h > 88 && w < 22) { margins.push(p.l); continue; } // a margin line, or the page's edge
-    if (h < 7 && w > 45) continue; // left over from a printed line
-    const dy = tilt((p.l + p.r) / 2); if ((p.t < 3 && p.b - dy < 34) || (p.b > H - 4 && p.t - dy > 68)) continue; // the lines above and below
+    if (p.own.length < 6) return; // dust
+    if (all) { for (const q of p.own) cols[q % W]++; return; }
+    if (h < 8 && w < 46) { const far = h < 5 ? 250 : 30; let on = false; for (let x = Math.max(0, p.l - far); x < Math.min(W, p.r + far) && !on; x++) on = Math.abs(ruled[x] - (p.t + p.b) / 2) < 5; if (on) return; } // a piece of a broken printed line
+    if (h > 88 && w < 22) { margins.push(p.l); return; } // a margin line, or the page's edge
+    if (h < 7 && w > 45) return; // left over from a printed line
+    const dy = tilt((p.l + p.r) / 2); if ((p.t < 3 && p.b - dy < 34) || (p.b > H - 4 && p.t - dy > 68)) return; // the lines above and below
     const out = crossed.not.has(p); if (!out && crossed.perhaps.has(p)) black.fill(1, p.l, p.r + 1);
     for (const q of p.own) { const x = q % W, y = (q - x) / W; cols[x]++; if (out) { gone[x]++; continue; } dots.push(q); if (y < top[x]) top[x] = y; if (y > low[x]) low[x] = y; }
-  }
-  const runs = [];
-  for (let x = 0; x < W;) { if (!cols[x]) { x++; continue; } const s = x; while (x < W && cols[x]) x++; runs.push([s, x]); }
+  };
+  for (const p of pieces) if (all || p.d >= pen * 0.66) take(p); else if (p.d > pen * 0.55 && p.own.length > 50) pale.push(p);
+  const runs = [], find = () => { runs.length = 0; for (let x = 0; x < W;) { if (!cols[x]) { x++; continue; } const s = x; while (x < W && cols[x]) x++; runs.push([s, x]); } };
+  find();
   // A narrow bit standing alone at either end: a dashed page edge, or a mark beside the margin line.
   if (!all) for (const end of [0, 1]) for (let again = true; again && runs.length > 1;) {
     again = false; let k = 1; const at = (i) => runs[end ? runs.length - 1 - i : i], gap = (i) => (end ? at(i - 1)[0] - at(i)[1] : at(i)[0] - at(i - 1)[1]);
@@ -433,6 +434,12 @@ function penInk(page, box, all = false) {
     const l = end ? at(k - 1)[0] : at(0)[0], r = end ? at(0)[1] : at(k - 1)[1]; let t = H, b = -1, n = 0; for (let x = l; x < r; x++) { t = Math.min(t, top[x]); b = Math.max(b, low[x]); n += cols[x]; }
     const dy = tilt((l + r) / 2);
     if (n <= 60 || (b - t < 4 && r - l > 40) || b - dy < 22 || t - dy > 74 || (r - l < 16 && (end ? W - r : l) < 60) || (r - l < 45 && b - t > 72) || (r - l < 30 && margins.some((m) => m > l - 25 && m < r + 25))) { runs.splice(end ? runs.length - k : 0, k); again = true; }
+  }
+  // Lighter strokes with clear writing on both sides, where the line would have a hole without them: the pen pressed less
+  // there. At the line's ends such strokes are the margin, a punched hole, the table, or the back of the paper.
+  if (pale.length && runs.length) {
+    const from = runs[0][0], to = runs.at(-1)[1], hole = pale.filter((p) => { let on = 0; for (let x = p.l; x <= p.r; x++) if (cols[x]) on++; return p.l > from && p.r < to && on < (p.r - p.l + 1) * 0.3; });
+    if (hole.length) { hole.forEach(take); for (let x = 0; x < W; x++) if (x < from || x >= to) cols[x] = 0; find(); }
   }
   return runs.length ? { cols, runs, w: W, scale, x0, black, dots: Int32Array.from(dots), ...(all ? {} : letterShapes({ cols, gone, black, top, low, runs, W, H, nib: crossed.nib })) } : null;
 }

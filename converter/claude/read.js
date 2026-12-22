@@ -76,10 +76,10 @@ async function checkedSheet(lines) {
   return c;
 }
 /** What Claude is shown of a writer's earlier corrections: {words, lines: pictures (or null), text}. */
-async function lessons(writer, ink, room, { lang, max = 60 } = {}) {
+async function lessons(writer, ink, room, { lang, max = 80 } = {}) {
   const fits = (t) => !isStarred(t) && (lang !== "he" || !hasLatin(t)); // Hebrew pages learn from Hebrew only
   const words = room > 0 ? await learnedSheet(writer?.samples?.filter((s) => fits(s.t) && !isStarred(s.from))) : null, lines = room > (words ? 1 : 0) ? await checkedSheet(ink?.lines?.filter((l) => fits(l.t))) : null;
-  const fixes = recentFixes(writer?.fixes, 400).filter(([a, b]) => fits(a + b)).slice(0, max), mixed = confusions(writer?.fixes).filter(([a, b, n]) => n > 1 && fits(a + b));
+  const fixes = recentFixes(writer?.fixes, 400, true).filter(([a, b]) => fits(a + b)).slice(0, max), mixed = confusions(writer?.fixes).filter(([a, b, n]) => n > 1 && fits(a + b));
   const one = ([a, b, n]) => (!a ? `${b} was missed` : !b ? `${a} was read where there is none` : `${a} was read for ${b}`) + ` (${n} times)`;
   const text = (fixes.length ? `\nReadings of this writer that were wrong before, and what the word really was: ${fixes.map(([a, b]) => `${a} → ${b}`).join(" ; ")}\n` : "")
     + (mixed.length ? `Letters mistaken in this hand so far: ${mixed.map(one).join(" ; ")}. Look twice at these letters.\n` : "")

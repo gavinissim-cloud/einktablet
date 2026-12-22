@@ -1,7 +1,7 @@
 // Where the words are on a page with crossed out words, blots, underlines, and printed lines that bend.
 import { open, upload, answers, settled, texts, check, done } from "./rig.mjs";
 const errs = [];
-/** A page of ruled paper written word by word: rows of [word, how], how = "" | "out" | "blot" | "line" | "gap" | "over:…". */
+/** A page of ruled paper written word by word: rows of [word, how], how = "" | "out" | "blot" | "line" | "gap" | "over:…" | "pale" (the pen pressed less). */
 const paper = (page, rows, { pen = "#1a1a22", ruled = "#8fb0dc", bend = 14 } = {}) => page.evaluate(({ rows, pen, ruled, bend }) => {
   const W = 1500, STEP = 92, c = document.createElement("canvas"); c.width = W; c.height = 200 + rows.length * STEP; const g = c.getContext("2d"), truth = [];
   g.fillStyle = "#fdfdfb"; g.fillRect(0, 0, W, c.height); g.lineCap = "round";
@@ -12,7 +12,7 @@ const paper = (page, rows, { pen = "#1a1a22", ruled = "#8fb0dc", bend = 14 } = {
   rows.forEach((row, i) => { const at = []; let x = W - 110, y = 60 + STEP * (i + 1) - 3;
     for (const [t, how = ""] of row) { const w = g.measureText(t).width, l = x - w, Y = y + dip(x - w / 2), cut = (dy, k = 4) => { g.lineWidth = k; g.beginPath(); for (let u = l - 3; u <= x + 3; u += 6) g.lineTo(u, Y + dy + Math.sin(u / 9) * 1.2); g.stroke(); };
       if (how === "blot") { g.beginPath(); g.ellipse(x - 16, Y - 14, 17, 15, 0, 0, 7); g.fill(); x -= 56; continue; }
-      g.fillText(t, x, Y); if (how === "out") { cut(-10); cut(-15); } if (how === "line") cut(9, 3);
+      if (how === "pale") g.globalAlpha = 0.6; g.fillText(t, x, Y); g.globalAlpha = 1; if (how === "out") { cut(-10); cut(-15); } if (how === "line") cut(9, 3);
       if (how.startsWith("over:")) { cut(-9); cut(-14); g.save(); g.font = "24px 'DejaVu Sans',Arial,sans-serif"; g.fillText(how.slice(5), x, Y - 34); g.restore(); at.push([how.slice(5), l, x]); } else if (how !== "out") at.push([t, l, x]);
       x = l - (how === "gap" ? 260 : 24); }
     truth.push(at); });
@@ -29,6 +29,7 @@ const rows = [
   [["", "blot"], ["ועוד"], ["יש"], ["לדון"], ["בזה"], ["הרבה"], ["מאד"], ["לענין"]],
   [["ואם"], ["תאמר"], ["למה"], ["נקט"], ["שטר", "over:ספר"], ["ולא"], ["אמר"], ["כן"]],
   [["לכן"], ["פירש"], ["דהכל", "out"], ["תלוי", "out"], ["בדעת"], ["הקונה"], ["לחוד,"], ["ודוק"]],
+  [["ובזה"], ["יתיישב"], ["היטב", "pale"], ["לשון"], ["הברייתא"], ["דלעיל", "pale"], ["לפי"], ["ענין"]],
 ];
 for (const [name, look] of [["dark pen", {}], ["blue pen", { pen: "#27348b" }], ["straight paper", { bend: 0 }], ["pencil on grey lines", { pen: "#3a3a44", ruled: "#8c8c94", bend: 8 }]]) {
   const { page, errors } = await open(); errs.push(errors); const { url, truth, W } = await paper(page, rows, look), said = truth.map((at) => at.map(([t]) => t).join(" "));

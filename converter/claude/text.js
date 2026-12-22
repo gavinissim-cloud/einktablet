@@ -242,9 +242,9 @@ function learnFix(fixes, from, to, now) {
   if (Object.hasOwn(fixes, b.core)) { fixes[b.core] = fixes[b.core].filter((f) => f.to !== a.core); if (!fixes[b.core].length) delete fixes[b.core]; }
   return { from: a.core, to: b.core };
 }
-/** The newest `max` corrections as [from, to]. */
-function recentFixes(fixes, max) {
-  return Object.entries(fixes || {}).flatMap(([from, l]) => l.filter((f) => !isStarred(from + f.to)).map((f) => [from, f.to, f.at])).sort((a, b) => b[2] - a[2]).slice(0, max).map(([a, b]) => [a, b]);
+/** The newest `max` corrections as [from, to]; often: those made more than once come first. */
+function recentFixes(fixes, max, often = false) {
+  return Object.entries(fixes || {}).flatMap(([from, l]) => l.filter((f) => !isStarred(from + f.to)).map((f) => [from, f.to, f.at, often && f.n > 1 ? f.n : 0])).sort((a, b) => b[3] - a[3] || b[2] - a[2]).slice(0, max).map(([a, b]) => [a, b]);
 }
 
 /** Which letters were mistaken for which in this hand, from all its corrections, most often first:
@@ -307,18 +307,20 @@ const isBullet = (t) => /^[•·●▪◦■]$/.test(t);
  * in or with a dot before it, the line before ending well short, or a wide gap left inside a line. A paragraph may go on over the page.
  */
 function paragraphs(pages, flow) {
-  pages = pages.map((lines) => lines.filter((l) => l.words?.length));
+  const whole = pages; pages = pages.map((lines) => lines.filter((l) => l.words?.length));
   if (!flow) return pages.flat().map((l) => ({ text: lineString(l.words.map((w) => w.t), l.dir), dir: l.dir }));
   const edge = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor((s.length - 1) * q)]; }, ends = (l) => (l.m ? { left: l.m.l, right: l.m.r } : l.box); // where the writing begins and ends; not looked at yet: the line's box
   const out = []; let prev = null, short = 0; // short: how much of its width the line before left empty
-  for (const L of pages) {
+  for (const [p, L] of pages.entries()) {
     const boxed = L.filter((l) => l.box), pitch = median(boxed.slice(1).map((l, i) => l.box.top - boxed[i].box.top).filter((d) => d > 0));
     const left = edge(boxed.map((l) => ends(l).left), 0.2) ?? 0, right = edge(boxed.map((l) => ends(l).right), 0.8) ?? 1000, width = right - left || 1;
+    // The clear space above a line; a crossed-out line in between, which has no words, is not space.
+    const above = (l, before) => { const at = whole[p], tops = at.slice(at.indexOf(before), at.indexOf(l) + 1).filter((x) => x === l || x === before || (x.box && x.box.right - x.box.left > width * 0.3)).map((x) => x.box.top).sort((a, b) => a - b); return Math.max(0, ...tops.slice(1).map((t, k) => t - tops[k])); };
     L.forEach((l, i) => {
       let fresh = !prev || prev.dir !== l.dir || isBullet(l.words[0].t) || (!i && !(prev.box && l.box));
       if (!fresh && prev.box && l.box && prev.box !== l.box) {
         const start = l.dir === "R" ? right - ends(l).right : ends(l).left - left;
-        fresh = (i && pitch && l.box.top - prev.box.top > pitch * 1.8) || start > width * 0.06 || short > 0.25;
+        fresh = (i && pitch && above(l, prev) > pitch * 1.8) || start > width * 0.06 || short > 0.25;
       }
       const parts = [[]], seen = new Set(l.m?.b); // cut where a wide gap was left
       for (const w of l.words) { if (seen.delete(w.s) && parts.at(-1).length) parts.push([]); parts.at(-1).push(w.t); }

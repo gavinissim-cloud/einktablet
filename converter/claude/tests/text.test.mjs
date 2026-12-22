@@ -24,6 +24,14 @@ eq(T.parseAnswer("#1 R [ ⟦דבר|דבק⟧ ]", true)[0].words[0].a, ["[דבק]
 eq(T.parseAnswer("#1 R • דבר\n#2: R (שם)\n#3 | R | כן\n#4 R: לא\n#5@10-20 R : שם", true).map((r) => [r.n, r.words.map((w) => w.t).join(" ")]), [[1, "• דבר"], [2, "(שם)"], [3, "כן"], [4, "לא"], [5, ": שם"]], "the row's own signs are not writing");
 for (const [was, typed, want] of [["סוף,", "תחלה,", "תחלה,"], ["סוף,", "תחלה,,", "תחלה,"], ["סוף,", "תחלה.,", "תחלה."], ["[סוף", "[תחלה", "[תחלה"], ["[סוף", "[[תחלה", "[תחלה"], ['"סוף"', '"רש"י"', '"רש"י"'], ["סוף", "תחלה", "תחלה"], ["סוף,", "תחלה", "תחלה"], ["סוף!", "סוף!!", "סוף!!"], ["סוף,", "", ""], ["סוף,", ",", ","], ["(סוף),", "(תחלה),", "(תחלה),"], ["סוף,", "ראש תחלה,", "ראש תחלה,"], ["•", "•", "•"]]) eq(T.keepMarks(was, typed), want, `${was} ${typed}`);
 
+// The lines of a page into paragraphs: a crossed-out line in between (no words) is no clear space; a real space is
+const row = (t, top, more = {}) => ({ words: t ? t.split(" ").map((t, s) => ({ t, s })) : [], dir: "R", box: { top, bottom: top + 30, left: 150, right: 820 }, ...more }), joined = (l) => T.paragraphs([l], true).map((p) => p.text);
+eq(joined([row("אחד שנים", 100), row("שלש ארבע", 133), row("", 166), row("חמש שש", 199), row("שבע שמנה", 232)]), ["אחד שנים שלש ארבע חמש שש שבע שמנה"]);
+eq(joined([row("אחד שנים", 100), row("שלש ארבע", 133), row("חמש שש", 199), row("שבע שמנה", 232)]), ["אחד שנים שלש ארבע", "חמש שש שבע שמנה"]);
+eq(joined([row("אחד שנים", 100), row("שלש ארבע", 133), row("", 166, { box: { top: 166, bottom: 190, left: 2, right: 50 } }), row("חמש שש", 199), row("שבע שמנה", 232)]), ["אחד שנים שלש ארבע", "חמש שש שבע שמנה"], "a punched hole beside the page is no line");
+eq(joined([row("אחד שנים", 100), row("שלש ארבע", 133), row("• חמש שש", 166)]), ["אחד שנים שלש ארבע", "• חמש שש"]);
+const many = { "סם": [{ to: "שם", n: 3, at: 1 }], "דף": [{ to: "רף", n: 1, at: 9 }], "כל": [{ to: "בל", n: 1, at: 5 }] }; eq([T.recentFixes(many, 2, true), T.recentFixes(many, 2)], [[["סם", "שם"], ["דף", "רף"]], [["דף", "רף"], ["כל", "בל"]]], "what was corrected again and again is told first");
+
 // Plain text for other programs, checked against the Unicode rules by hand
 eq(T.lineString(["asks", "ו:", "then"], "L"), "asks ו:\u200f then", "a mark that belongs to the Hebrew stays on its left");
 eq(T.lineString(["in", "ברכות", ":", "He"], "L"), "in ברכות\u200e: He");
