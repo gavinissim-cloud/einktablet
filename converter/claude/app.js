@@ -1,0 +1,698 @@
+// The page: documents, checking words against the handwriting, and the finished document.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k != null)); return e; };
+const way = (d) => (d === "L" ? "ltr" : "rtl");
+const remember = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} return null; };
+const pause = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const EDGE = 2600; // a page picture's longer side
+
+const docs = new Map(), pages = new Map(), writers = new Map();
+const state = { doc: null, view: "check", sel: null, review: false, undo: [], reading: null };
+store.onStatus = (s) => { $("saved").textContent = { saving: "Saving…", saved: "Saved", local: "Saved on this device" }[s] || ""; };
+
+// ---------- Small helpers ----------
+let toastTimer = 0;
+function toast(text, action, run) {
+  $("toast").replaceChildren(el("span", { textContent: text }), ...(action ? [el("button", { textContent: action, onclick: () => { $("toast").hidden = true; run(); } })] : []));
+  $("toast").hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $("toast").hidden = true; }, action ? 8000 : 5000);
+}
+/** A question in the page. Resolves true (or what was typed), or null. */
+function askBox(text, { ok = "OK", input = null } = {}) {
+  const d = $("box"); $("boxText").textContent = text; $("boxOk").textContent = ok; $("boxInput").hidden = input === null; $("boxInput").value = input ?? "";
+  d.returnValue = ""; d.showModal(); if (input !== null) $("boxInput").select();
+  return new Promise((done) => { d.onclose = () => done(d.returnValue === "ok" ? (input === null ? true : $("boxInput").value.trim() || null) : null); });
+}
+const docPages = (doc) => doc.pages.map((id) => pages.get(id)).filter(Boolean);
+const lang = () => state.doc?.lang || "he";
+const writerOf = (doc) => doc && (writers.get(doc.writer) || currentWriter());
+const isUnsure = (w) => w.u && !w.ok;
+
+// ---------- Page pictures ----------
+const canvases = new Map(); // the last few pages, ready to cut from
+async function pageCanvas(page) {
+  let c = canvases.get(page.id);
+  if (!c) {
+    c = (async () => {
+      const blob = await store.picture(page); if (!blob) return null;
+      return toCanvas(await createImageBitmap(blob), EDGE);
+    })().catch(() => null);
+  } else canvases.delete(page.id);
+  canvases.set(page.id, c);
+  while (canvases.size > 4) canvases.delete(canvases.keys().next().value);
+  const got = await c; if (!got) canvases.delete(page.id);
+  return got;
+}
+let pdfLib = null;
+async function pdfPages(file, each) {
+  pdfLib ||= await import(new URL("pdf.js", document.baseURI).href);
+  pdfLib.GlobalWorkerOptions.workerSrc = new URL("pdf.worker.js", document.baseURI).href;
+  const pdf = await pdfLib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const p = await pdf.getPage(n), b = p.getViewport({ scale: 1 }), viewport = p.getViewport({ scale: EDGE / Math.max(b.width, b.height) });
+    const c = document.createElement("canvas"); c.width = Math.round(viewport.width); c.height = Math.round(viewport.height);
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    await p.render({ canvasContext: g, viewport }).promise;
+    await each(c);
+  }
+}
+
+// ---------- New pages ----------
+/** Straighten a page, find its lines, keep it. */
+async function addPage(doc, canvas) {
+  const page = { id: newId("p"), kind: "page", doc: doc.id, status: "waiting", lines: [] };
+  await setPicture(page, canvas);
+  pages.set(page.id, page); doc.pages.push(page.id);
+  store.save(page); store.save(doc);
+  return page;
+}
+async function setPicture(page, canvas) {
+  const level = levelPage(canvas).canvas || canvas;
+  const found = findLinesInWriting(level);
+  page.noLines = !found?.length;
+  page.lines = (found || []).map((box) => ({ id: newId("l"), box: trimLine(level, box), dir: lang() === "mix" ? "L" : "R", words: [], st: "wait" }));
+  page.asset = null; page.status = "waiting"; page.err = ""; page.w = level.width; page.h = level.height;
+  canvases.set(page.id, Promise.resolve(level));
+  await store.savePicture(page, await jpeg(level, 0.86));
+}
+async function addFiles(files, doc) {
+  const list = [...files].filter((f) => f.type.startsWith("image/") || f.type === "application/pdf" || /\.(pdf|jpe?g|png|webp|gif|heic|heif)$/i.test(f.name));
+  if (!list.length) return toast("Choose photos (JPG or PNG) or a PDF.");
+  if (!doc) {
+    doc = { id: newId("d"), kind: "doc", title: list[0].name.replace(/\.[^.]+$/, ""), lang: document.querySelector("input[name=lang]:checked").value, writer: currentWriter().id, pages: [], created: Date.now(), flow: false };
+    docs.set(doc.id, doc); store.save(doc);
+    openDoc(doc);
+  }
+  const bad = [], fresh = [];
+  const add = async (c) => { fresh.push(await addPage(doc, c)); if (state.doc === doc) renderCheck(); await pause(); };
+  notice("Getting the pages ready…");
+  for (const f of list) {
+    try {
+      if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) await pdfPages(f, add);
+      else await add(toCanvas(await createImageBitmap(f, { imageOrientation: "from-image" }), EDGE));
+    } catch (e) { console.warn(f.name, e); bad.push(f.name); }
+  }
+  notice("");
+  if (bad.length) toast(`Couldn't open ${bad.join(", ")}. Save it as JPG, PNG or PDF and try again.`);
+  if (fresh.length) readPages(doc, fresh);
+}
+
+// ---------- Reading ----------
+/** Read pages of a document, two at a time; stops for good at the first failure that would repeat. */
+async function readPages(doc, list) {
+  const run = state.reading || (state.reading = { ctl: new AbortController(), halt: new AbortController(), list: [], active: 0 }); // ctl: stop at once; halt: ask nothing new, but let what Claude is writing arrive
+  run.list.push(...list);
+  for (const p of list) { p.status = "reading"; p.err = ""; renderPage(p); }
+  showProgress();
+  const worker = async () => {
+    for (let p; (p = run.list.shift());) {
+      try { await readPage(docs.get(p.doc) || doc, p, null, run.ctl.signal, run.halt.signal); }
+      catch (e) {
+        if (e?.code === "cancelled") continue;
+        console.warn("Reading stopped:", e?.code, e?.message ?? e);
+        if (["refused", "empty_completion", "image_rejected"].includes(e?.code)) { p.err = errorText(e); renderPage(p); } // this page only
+        else { run.error ||= errorText(e); run.halt.abort(); }
+      }
+    }
+  };
+  const mine = []; while (run.active < 2 && mine.length < list.length) { run.active++; mine.push(worker().finally(() => { run.active--; })); }
+  await Promise.all(mine);
+  if (run.active || state.reading !== run) return;
+  state.reading = null;
+  showProgress(run.error || (run.ctl.signal.aborted ? "Stopped. What was read is kept." : ""));
+}
+/** Read a page's lines that are still waiting (or just `only`). */
+async function readPage(doc, page, only, signal, halt) {
+  const canvas = await pageCanvas(page);
+  if (!canvas) { page.status = "paused"; page.err = "The picture of this page isn't on this device."; renderPage(page); return; }
+  page.status = "reading"; page.err = "";
+  const waiting = () => (only || page.lines).filter((l) => l.st === "wait");
+  const once = async () => {
+    const todo = waiting(), first = page.lines.slice(), at = new Map(todo.map((l) => [first.indexOf(l) + 1, l])), had = new Map(), under = new Map(), found = page.noLines && !only;
+    const kept = only ? only.flatMap((l) => (l.old || []).filter((w) => w.ok).map((w) => w.t)) : [];
+    const onLine = (r) => {
+      let line = at.get(r.n);
+      if (r.after && !found) { // a line the line finder missed, standing under number n
+        const over = under.get(r.n) || had.get(r.n) || first[r.n - 1], i = over ? page.lines.indexOf(over) + 1 : 0, next = page.lines[i];
+        const top = over?.box ? over.box.bottom : 0, bottom = next?.box ? next.box.top : 1000, usual = median(first.filter((l) => l.box).map((l) => l.box.bottom - l.box.top)) || 40;
+        line = { ...newLine(!under.has(r.n) && bottom - top > usual * 0.5 ? { top, bottom: Math.min(bottom, top + usual * 1.6), left: 0, right: 1000 } : null), dir: r.dir, words: r.words, ai: r.words.map((w) => w.t), st: "done" };
+        page.lines.splice(i, 0, line); under.set(r.n, line); store.save(page); renderPageSoon(page); return;
+      }
+      if (found) { line = newLine({ top: Math.max(0, r.top ?? 0), bottom: Math.min(1000, r.bottom ?? 0), left: 0, right: 1000 }); if (!(line.box.bottom > line.box.top)) line.box = null; page.lines.push(line); }
+      else if (!line) return;
+      else if (had.has(r.n)) { const above = had.get(r.n); line = newLine({ ...above.box }); page.lines.splice(page.lines.indexOf(above) + 1, 0, line); } // two lines of writing in one picture
+      had.set(r.n, line);
+      Object.assign(line, { dir: r.dir, words: r.words, ai: r.words.map((w) => w.t), st: r.words.length ? "done" : "empty" });
+      if (line.old) { const ok = line.old.filter((w) => w.ok).map((w) => w.t); for (const w of line.words) { const k = ok.indexOf(w.t); if (k >= 0) { w.ok = 1; ok.splice(k, 1); } } delete line.old; }
+      store.save(page); renderPageSoon(page); showProgress();
+    };
+    await readLines(canvas, found ? null : todo.map((l) => ({ n: first.indexOf(l) + 1, box: l.box })), { whole: !only && todo.length === first.length, lang: doc.lang, writer: writerOf(doc), kept, onLine, signal, halt });
+  };
+  try {
+    await once();
+    if (waiting().length) await once(); // lines the answer left out: asked once more, not again and again
+    for (const l of waiting()) { l.st = "missed"; if (l.old) { l.words = l.old; l.st = "done"; delete l.old; } }
+    page.status = "done"; if (page.noLines && page.lines.length) page.noLines = false;
+    const f = doc.final;
+    if (f && !only) { if (f.pages?.includes(page.id)) f.behind = true; else { f.paras.push(...pageParagraphs(page.lines, doc.flow)); (f.pages ||= []).push(page.id); } store.save(doc); } // a page added after the document was edited goes at its end
+  } catch (e) {
+    for (const l of only || []) if (l.old) { l.words = l.old; l.st = "done"; delete l.old; }
+    if (page.noLines) page.lines = [];
+    page.status = only || (page.lines.length && !waiting().length) ? "done" : "paused";
+    throw e;
+  } finally { store.save(page); tally(doc); renderPage(page); }
+}
+const newLine = (box) => ({ id: newId("l"), box, dir: lang() === "mix" ? "L" : "R", words: [], st: "wait" });
+async function readLineAgain(page, line) {
+  if (!line.box) return;
+  keepUndo(page);
+  const before = lineText(line);
+  if (line.words.length) line.old = line.words;
+  line.words = []; line.st = "wait"; renderPage(page);
+  try { await readPage(docs.get(page.doc), page, [line], null); lineChanged(page, line, before); toast("Read again.", "Undo", undo); }
+  catch (e) { toast(errorText(e)); }
+}
+function notice(text, ...buttons) { $("notice").hidden = !text; $("notice").replaceChildren(el("span", { textContent: text }), ...buttons); }
+let progressNote = "";
+function showProgress(note) {
+  if (note !== undefined) progressNote = note;
+  const doc = state.doc; if (!doc) return;
+  const all = docPages(doc), lines = all.flatMap((p) => p.lines), left = all.some((p) => p.status === "paused" || p.status === "waiting");
+  if (state.reading) {
+    progressNote = "";
+    const got = lines.filter((l) => l.st !== "wait").length;
+    notice(got ? `Reading: ${got} of ${lines.length} lines. You can start checking.` : "Claude is studying the handwriting. The first lines take up to a minute or so. If Claude asks to allow this page, choose Allow.", el("button", { textContent: "Stop", onclick: () => state.reading?.ctl.abort() }));
+  } else if (left) notice(progressNote || "Some lines haven't been read yet.", el("button", { className: "main", textContent: "Continue reading", onclick: () => readPages(doc, all.filter((p) => p.status === "paused" || p.status === "waiting")) }));
+  else notice(progressNote || tierNote);
+}
+
+// ---------- Checking: the pages line by line ----------
+const drawn = new IntersectionObserver((es) => { for (const e of es) { e.target.near = e.isIntersecting; if (e.isIntersecting) drawStrips(e.target); else if (e.target.strips) { e.target.strips = false; e.target.querySelectorAll(".strip canvas").forEach((c) => { c.style.aspectRatio = c.width / c.height; c.width = c.height = 1; }); } } }, { rootMargin: "1400px 0px" });
+function renderCheck() {
+  const box = $("checkView"), want = state.doc ? docPages(state.doc) : [];
+  for (const s of [...box.children]) if (!want.some((p) => p.id === s.dataset.page)) { drawn.unobserve(s); s.remove(); }
+  want.forEach((p, i) => { let s = box.querySelector(`[data-page="${p.id}"]`); if (!s) { s = el("section", { className: "pg" }); s.dataset.page = p.id; box.append(s); fillPage(s, p); drawn.observe(s); } if (box.children[i] !== s) box.insertBefore(s, box.children[i]); });
+  countUnsure();
+}
+const soon = new Set();
+function renderPageSoon(page) { if (!soon.size) requestAnimationFrame(() => { for (const p of soon) renderPage(p); soon.clear(); }); soon.add(page); }
+function renderPage(page) {
+  const s = $("checkView").querySelector(`[data-page="${page.id}"]`);
+  if (s) fillPage(s, page);
+  if (state.doc?.pages.includes(page.id)) countUnsure();
+}
+/** Fills in a page, touching only the lines that changed (a line being typed in is left alone). */
+function fillPage(s, page) {
+  const n = state.doc.pages.indexOf(page.id) + 1, unsure = page.lines.reduce((a, l) => a + l.words.filter(isUnsure).length, 0), left = page.lines.filter((l) => l.st === "wait").length;
+  let head = s.querySelector("header");
+  if (!head) { head = el("header"); s.append(head); }
+  const say = page.status === "reading" ? (left ? `reading, ${left} line${left > 1 ? "s" : ""} to go` : "reading") : page.err || (page.status === "done" ? (unsure ? `${unsure} to check` : page.lines.length ? "nothing left to check" : "no writing was found") : "not read yet");
+  head.replaceChildren(el("h2", { textContent: state.doc.pages.length > 1 ? `Page ${n}` : "The page" }), el("span", { textContent: say }), el("button", { textContent: "Page options", onclick: (e) => pageMenu(page, e.currentTarget) }));
+  const rows = new Map([...s.querySelectorAll(".line")].map((r) => [r.dataset.line, r])), widest = Math.max(1, ...page.lines.map((l) => (l.box ? l.box.right - l.box.left : 0)));
+  let after = head;
+  page.lines.forEach((line, i) => {
+    const key = JSON.stringify([line.st, line.dir, line.words, i]);
+    let r = rows.get(line.id); rows.delete(line.id);
+    if (!r) { r = el("div", { className: "line" }); r.dataset.line = line.id; }
+    if (r.key !== key && !r.querySelector(".edit")) { r.key = key; fillLine(r, page, line, i, widest); s.strips = false; }
+    if (after.nextSibling !== r) after.after(r);
+    after = r;
+  });
+  for (const r of rows.values()) r.remove();
+  if (s.near && !s.strips) drawStrips(s);
+  if (state.sel?.page === page) markSelected();
+}
+function fillLine(r, page, line, i, widest) {
+  let strip = r.querySelector(".strip");
+  if (line.box && !strip) { strip = el("div", { className: "strip" }, el("canvas", { width: 1, height: 1 })); r.append(strip); }
+  if (strip) {
+    // Its shape before it is drawn (cropLine's margins included), so nothing jumps.
+    const c = strip.firstChild, h = (line.box.bottom - line.box.top) * (page.h || 1300); if (c.width === 1) c.style.aspectRatio = ((line.box.right - line.box.left) * (page.w || 1000) + h * 0.1) / (h * 1.24 || 1);
+    strip.style.width = Math.max(25, ((line.box.right - line.box.left) / widest) * 100) + "%"; strip.style.marginInlineStart = line.dir === "R" ? "auto" : "0";
+  }
+  r.classList.toggle("none", line.st === "empty");
+  r.querySelector(".words,.quiet,.wait,.edit")?.remove(); r.querySelector(".dots")?.remove();
+  r.append(line.st === "wait" ? el("div", { className: "wait" }) : line.words.length ? wordsOf(page, line) : quietLine(page, line));
+  if (line.st !== "wait") r.append(el("button", { className: "dots", textContent: "⋯", ariaLabel: `Line ${i + 1} options`, onclick: (e) => lineMenu(page, current(page, line), e.currentTarget) }));
+}
+/** A line as it is now (undo puts other copies of a page's lines in place; what is on screen may be older). */
+const current = (page, line) => page.lines.find((l) => l.id === line.id) || line;
+function quietLine(page, line) {
+  return el("div", { className: "quiet" }, el("span", { textContent: line.st === "missed" ? "This line wasn't read." : "No writing seen here." }),
+    line.box ? el("button", { textContent: "Read it again", onclick: () => readLineAgain(page, current(page, line)) }) : null, el("button", { textContent: "Type it", onclick: () => typeLine(page, current(page, line)) }));
+}
+/** A line's words, standing where they stand on the page. */
+function wordsOf(page, line) {
+  const ws = line.words.map((w) => w.t), ways = wordWays(ws, line.dir), p = el("p", { className: "words", dir: way(line.dir) });
+  for (const run of wayRuns(ws, line.dir)) {
+    const s = el("span", { dir: way(run.way) }); s.style.unicodeBidi = "isolate";
+    for (let i = run.from; i < run.to; i++) {
+      const w = line.words[i], b = el("span", { className: "w" + (isUnsure(w) ? " u" : ""), textContent: w.t, dir: way(hasHebrew(w.t) ? "R" : hasLatin(w.t) ? "L" : run.way), role: "button", tabIndex: -1 });
+      b.dataset.i = i; if (i > run.from) s.append(" "); s.append(b);
+    }
+    if (run.from && !isGlued(ws, ways, run.from)) p.append(" ");
+    p.append(s);
+  }
+  return p;
+}
+$("checkView").onclick = (e) => {
+  const b = e.target.closest(".w"); if (!b) return;
+  const page = pages.get(b.closest(".pg").dataset.page), line = page.lines.find((l) => l.id === b.closest(".line").dataset.line);
+  openWord(page, line, +b.dataset.i);
+};
+async function drawStrips(s) {
+  s.strips = true;
+  const page = pages.get(s.dataset.page), canvas = await pageCanvas(page); if (!canvas || !s.strips) return;
+  for (const r of s.querySelectorAll(".line")) {
+    const line = page.lines.find((l) => l.id === r.dataset.line), c = r.querySelector(".strip canvas");
+    if (!line?.box || !c || c.width > 1) continue;
+    const cut = cropLine(canvas, line.box), k = Math.min(1, 1300 / cut.width);
+    c.width = Math.max(1, Math.round(cut.width * k)); c.height = Math.max(1, Math.round(cut.height * k)); c.style.aspectRatio = "";
+    const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(cut, 0, 0, c.width, c.height);
+  }
+}
+const rowOf = (line) => $("checkView").querySelector(`[data-line="${line.id}"]`);
+/** The chosen word: outlined in the text and framed in the handwriting. */
+async function markSelected() {
+  $("checkView").querySelectorAll(".sel").forEach((x) => x.classList.remove("sel"));
+  const sel = state.sel; if (!sel) return $("checkView").querySelectorAll(".strip i").forEach((x) => x.remove());
+  const r = rowOf(sel.line); r?.querySelector(`.w[data-i="${sel.i}"]`)?.classList.add("sel");
+  const canvas = await pageCanvas(sel.page); if (state.sel !== sel) return;
+  $("checkView").querySelectorAll(".strip i").forEach((x) => x.remove());
+  const line = sel.line, b = canvas && line.words[sel.i] && wordBox(canvas, line, line.words[sel.i].s);
+  if (!b || !r) return;
+  const W = canvas.width, h = ((line.box.bottom - line.box.top) / 1000) * canvas.height, x0 = Math.max(0, (line.box.left / 1000) * W - h * 0.05), x1 = Math.min(W, (line.box.right / 1000) * W + h * 0.05);
+  const f = el("i"); f.style.left = (((b.left / 1000) * W - x0) / (x1 - x0)) * 100 + "%"; f.style.width = (((b.right - b.left) / 1000) * W / (x1 - x0)) * 100 + "%";
+  rowOf(line)?.querySelector(".strip")?.append(f);
+}
+
+// ---------- Changing words ----------
+const lineText = (line) => lineString(line.words.map((w) => w.t), line.dir);
+function keepUndo(page) {
+  const w = writerOf(state.doc);
+  state.undo.push({ page, lines: structuredClone(page.lines), final: state.doc.final && structuredClone(state.doc.final), writer: w, fixes: w && structuredClone(w.fixes), samples: w && [...w.samples] });
+  if (state.undo.length > 40) state.undo.shift();
+  $("undo").disabled = false;
+}
+function undo() {
+  const u = state.undo.pop(); $("undo").disabled = !state.undo.length; if (!u) return;
+  closePanel();
+  u.page.lines = u.lines; if (u.final !== undefined) state.doc.final = u.final;
+  if (u.writer) { u.writer.fixes = u.fixes; u.writer.samples = u.samples; store.save(u.writer); }
+  store.save(u.page); tally(state.doc); renderPage(u.page); if (state.view === "text") renderText();
+}
+$("undo").onclick = undo;
+/** After a line's words changed: save, show, and carry the change into a document that was edited by hand. */
+function lineChanged(page, line, before) {
+  const f = state.doc.final;
+  if (f) {
+    const now = lineText(line), p = before ? f.paras.find((x) => x.text.includes(before)) : null;
+    if (now !== before) { if (p) p.text = p.text.replace(before, () => now).replace(/ {2,}/g, " "); else f.behind = true; }
+  }
+  line.st = line.words.length ? "done" : "empty";
+  store.save(page); tally(state.doc); renderPage(page);
+}
+/** Word i becomes `text` (none: deleted; with spaces: several words). Returns how many words it is now. */
+function setWord(page, line, i, text) {
+  const w = line.words[i], now = text.replace(INVISIBLE, "").split(/\s+/).filter(Boolean);
+  if (now.length === 1 && now[0] === w.t) { if (isUnsure(w)) { keepUndo(page); w.ok = 1; lineChanged(page, line, lineText(line)); } return 1; }
+  keepUndo(page);
+  const before = lineText(line), was = w.t;
+  line.words.splice(i, 1, ...now.map((t) => ({ t, s: w.s, ok: 1, ...(now.length === 1 ? { a: uniq([was, ...(w.a || [])]).filter((x) => x !== t).slice(0, 6), ...(w.k ? { k: 1 } : {}) } : {}) })));
+  lineChanged(page, line, before);
+  if (now.length === 1) learn(page, line, w.s, was, now[0]).catch(console.warn);
+  return now.length;
+}
+/** Remember a correction for this person's handwriting, with a small picture of the word. */
+async function learn(page, line, s, from, to) {
+  const wr = writerOf(state.doc); if (!wr) return;
+  const pair = learnFix(wr.fixes, from, to, Date.now()); if (!pair) return;
+  store.save(wr);
+  const canvas = await pageCanvas(page), b = canvas && wordBox(canvas, line, s);
+  if (b) {
+    const c = cleanPicture(cropLine(canvas, { top: line.box.top, bottom: line.box.bottom, left: b.left, right: b.right }, 72));
+    if (c.width < 500) { wr.samples = [{ t: pair.to, from: pair.from, img: c.toDataURL("image/jpeg", 0.7) }, ...wr.samples.filter((x) => x.t !== pair.to || x.from !== pair.from)].slice(0, 30); store.save(wr); }
+  }
+}
+/** The choices for a word: Claude's other readings of it, and what this person corrected the same reading to before. */
+function choicesFor(w) {
+  const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.a || []).filter((x) => x && x !== w.t);
+  const all = [...past.map((t) => ({ t, past: true })), ...readings.map((t) => ({ t }))], seen = new Set([w.t]);
+  return all.filter((o) => !seen.has(o.t) && seen.add(o.t)).slice(0, 5);
+}
+
+// ---------- The panel for a word ----------
+function openWord(page, line, i, { review = false } = {}) {
+  closePanel();
+  const w = line.words[i]; if (!w) return;
+  const keys = matchMedia("(hover:hover)").matches; // a phone's keyboard comes up only when the field is touched
+  const sel = (state.sel = { page, line, i, ctl: new AbortController() }); state.review = review;
+  const zoom = el("div", { className: "zoom", hidden: true }), opts = el("div", { className: "opts" });
+  const say = el("input", { id: "say", value: w.t, autocomplete: "off", spellcheck: false, ariaLabel: "The word" });
+  say.setAttribute("autocapitalize", "off"); say.setAttribute("autocorrect", "off");
+  const turn = () => { say.dir = way(hasHebrew(say.value) ? "R" : hasLatin(say.value) ? "L" : line.dir); };
+  turn(); say.oninput = turn;
+  const take = (text) => {
+    if (sel.done) return; sel.done = true;
+    const n = setWord(page, line, i, text);
+    if (review) nextUnsure(page, line, i + n); else closePanel();
+  };
+  const form = el("form", {}, say, el("button", { className: "main", textContent: review ? "Right, next" : "Save" })); form.onsubmit = (e) => { e.preventDefault(); take(say.value); };
+  const look = el("button", { textContent: "More readings", onclick: () => closer() });
+  const acts = el("div", { className: "row acts" }, look, el("button", { textContent: "Delete word", onclick: () => take("") }),
+    i + 1 < line.words.length ? el("button", { textContent: "Swap with next word", onclick: () => { keepUndo(page); const b = lineText(line); line.words.splice(i, 2, line.words[i + 1], line.words[i]); closePanel(); lineChanged(page, line, b); } }) : null);
+  let busy = false;
+  const draw = () => {
+    const list = choicesFor(w); sel.choices = list.map((o) => o.t);
+    opts.replaceChildren(...list.map((o) => { const b = el("button", { type: "button", onclick: () => take(o.t) }, el("bdi", { textContent: o.t }), o.past ? el("small", { textContent: "your correction" }) : null); b.dataset.t = o.t; return b; }),
+      ...(busy ? [el("p", { textContent: "Claude is looking closely at this word…" })] : sel.err ? [el("p", { textContent: sel.err })] : list.length ? [] : [el("p", { textContent: w.k ? "Claude sees no other reading of these strokes." : "" })]));
+    look.hidden = busy || !line.box || !!w.k;
+  };
+  /** Ask Claude for more readings of just this word. */
+  const closer = async () => {
+    if (busy) return; busy = true; sel.err = ""; draw();
+    try {
+      const canvas = await pageCanvas(page), box = canvas && wordBox(canvas, line, w.s); if (!box) throw { code: "none" };
+      const got = await readWord(canvas, line, i, box, { lang: lang(), writer: writerOf(state.doc), signal: sel.ctl.signal });
+      w.a = uniq([...got, ...(w.a || [])]).filter((x) => x !== w.t).slice(0, 6); w.k = 1; store.save(page);
+    } catch (e) { sel.err = e?.code === "none" ? "This word couldn't be found in the picture. Type it here." : e?.code === "cancelled" ? "" : errorText(e); }
+    busy = false; if (state.sel === sel) { draw(); place(sel); }
+  };
+  $("panel").className = ""; $("panel").replaceChildren(zoom, opts, form, acts, ...(review && keys ? [el("p", { className: "keys", textContent: "Enter: right, go on. ↓: next choice. Tab: skip. Esc: stop." })] : []));
+  $("panel").onkeydown = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closePanel(); }
+    else if (e.key === "Tab" && review) { e.preventDefault(); nextUnsure(page, line, i + 1); }
+    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target === say && sel.choices.length) {
+      e.preventDefault(); const l = [w.t, ...sel.choices], k = l.indexOf(say.value);
+      say.value = l[(Math.max(0, k) + (e.key === "ArrowDown" ? 1 : l.length - 1)) % l.length]; turn(); say.select();
+      opts.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.t === say.value));
+    }
+  };
+  draw(); $("panel").hidden = false; place(sel); markSelected();
+  if (keys) { say.focus({ preventScroll: true }); say.select(); }
+  (async () => { // the word, enlarged
+    const canvas = await pageCanvas(page), b = canvas && wordBox(canvas, line, w.s); if (!b || state.sel !== sel) return;
+    zoom.replaceChildren(cropLine(canvas, { top: line.box.top, bottom: line.box.bottom, left: Math.max(0, b.left - 6), right: Math.min(1000, b.right + 6) })); zoom.hidden = false; place(sel);
+  })();
+  // A word that was clicked has something wrong with it: get more readings when there are few.
+  // (Words in the round of unsure ones come with theirs.)
+  const few = choicesFor(w).length < (review ? 1 : 3);
+  if (few && !w.k && line.box) { busy = true; draw(); setTimeout(() => { busy = false; if (state.sel === sel) closer(); }, 500); }
+}
+/** Put the panel under its word (on a phone it sits at the bottom of the screen). */
+function place(sel) {
+  const p = $("panel"), a = sel.anchor || rowOf(sel.line)?.querySelector(`.w[data-i="${sel.i}"]`); if (!a) return;
+  const r = a.getBoundingClientRect(), w = p.offsetWidth;
+  p.style.left = Math.max(8, Math.min(document.documentElement.clientWidth - w - 8, r.left + r.width / 2 - w / 2)) + scrollX + "px"; p.style.top = r.bottom + scrollY + 8 + "px";
+  if (sel.anchor) return;
+  const row = rowOf(sel.line).getBoundingClientRect(), top = $("docView").querySelector(".bar").getBoundingClientRect().bottom + 8, need = matchMedia("(max-width:600px)").matches ? p.offsetHeight + 16 : 16, bottom = need > 16 ? row.bottom : p.getBoundingClientRect().bottom;
+  if (row.top < top) scrollBy({ top: row.top - top }); else if (bottom > innerHeight - need) scrollBy({ top: Math.min(row.top - top, bottom - innerHeight + need) });
+}
+function closePanel() {
+  state.sel?.ctl?.abort(); state.sel = null; state.review = false;
+  $("panel").hidden = true; $("panel").replaceChildren(); markSelected();
+}
+document.addEventListener("pointerdown", (e) => { if (!$("panel").hidden && !e.target.closest("#panel,.w,.dots,#next,#toast,.pg>header button")) closePanel(); });
+addEventListener("resize", () => state.sel && place(state.sel));
+
+// ---------- The round of unsure words ----------
+function unsureWords() { return docPages(state.doc).flatMap((page) => page.lines.flatMap((line) => line.words.map((w, i) => (isUnsure(w) ? { page, line, i } : null)).filter(Boolean))); }
+function countUnsure() { const n = state.doc ? unsureWords().length : 0; $("next").disabled = !n; $("next").textContent = n ? `Check ${n} word${n > 1 ? "s" : ""}` : "All checked"; }
+/** The next unsure word at or after word `i` of a line. */
+function nextUnsure(page, line, i) {
+  const all = unsureWords(), ps = state.doc.pages, pos = (x) => [ps.indexOf(x.page.id), x.page.lines.indexOf(x.line), x.i], from = page ? pos({ page, line, i }) : [0, 0, 0];
+  const next = all.find((x) => { const a = pos(x); for (let k = 0; k < 3; k++) if (a[k] !== from[k]) return a[k] > from[k]; return true; });
+  closePanel();
+  if (next) openWord(next.page, next.line, next.i, { review: true });
+  else toast(all.length ? `That was the last one. You skipped ${all.length}.` : "Every word is checked.", "See the document", () => showView("text"));
+}
+$("next").onclick = () => { if (state.view !== "check") showView("check"); nextUnsure(); };
+
+// ---------- Menus for a line and a page ----------
+function menu(anchor, items) {
+  closePanel();
+  state.sel = { anchor, ctl: null, line: {}, i: -1 };
+  $("panel").className = "menu"; $("panel").onkeydown = (e) => { if (e.key === "Escape") closePanel(); };
+  $("panel").replaceChildren(...items.filter(Boolean).map(([t, f]) => el("button", { textContent: t, onclick: () => { closePanel(); f(); } })));
+  $("panel").hidden = false; place(state.sel); $("panel").querySelector("button")?.focus({ preventScroll: true });
+}
+function lineMenu(page, line, anchor) {
+  const change = (f) => () => { keepUndo(page); const b = lineText(line); f(); lineChanged(page, line, b); };
+  menu(anchor, [
+    ["Type this line yourself", () => typeLine(page, line)],
+    line.box && ["Read this line again", () => readLineAgain(page, line)],
+    lang() === "mix" && [line.dir === "L" ? "This line is right to left" : "This line is left to right", change(() => { line.dir = line.dir === "L" ? "R" : "L"; })],
+    ["Add a line under it", () => { keepUndo(page); const l = { ...newLine(null), dir: line.dir, st: "empty" }; page.lines.splice(page.lines.indexOf(line) + 1, 0, l); store.save(page); renderPage(page); typeLine(page, l); }],
+    ["Delete this line", () => { keepUndo(page); const b = lineText(line), f = state.doc.final; page.lines.splice(page.lines.indexOf(line), 1); if (f && b) { const p = f.paras.find((x) => x.text.includes(b)); if (p) p.text = p.text.replace(b, "").trim(); else f.behind = true; } store.save(page); tally(state.doc); renderPage(page); toast("Line deleted.", "Undo", undo); }],
+  ]);
+}
+function pageMenu(page, anchor) {
+  const other = lang() === "mix" ? "he" : "mix";
+  const again = async (turned, as) => {
+    if (page.lines.some((l) => l.words.length) && !(await askBox("Read this page again from the start? Your changes on it will be replaced.", { ok: "Read again" }))) return;
+    const c = await pageCanvas(page); if (!c) return toast("The picture of this page isn't on this device.");
+    let pic = c;
+    if (turned) { pic = document.createElement("canvas"); pic.width = c.height; pic.height = c.width; const g = pic.getContext("2d"); g.translate(pic.width, 0); g.rotate(Math.PI / 2); g.drawImage(c, 0, 0); }
+    state.undo = []; $("undo").disabled = true;
+    if (as) { state.doc.lang = as; store.save(state.doc); }
+    await setPicture(page, pic); store.save(page); $("checkView").querySelector(`[data-page="${page.id}"]`)?.remove(); renderCheck(); readPages(state.doc, [page]);
+  };
+  const doc = state.doc, k = doc.pages.indexOf(page.id), move = (d) => () => { doc.pages.splice(k, 1); doc.pages.splice(k + d, 0, page.id); store.save(doc); renderCheck(); docPages(doc).forEach(renderPage); };
+  const idle = page.status !== "reading";
+  menu(anchor, [
+    idle && ["Read this page again", () => again(false)],
+    idle && [`Read it again as ${other === "mix" ? "English and Hebrew" : "Hebrew only"}`, () => again(false, other)],
+    idle && ["The page is sideways: turn it", () => again(true)],
+    k > 0 && ["Move the page up", move(-1)], k < doc.pages.length - 1 && ["Move the page down", move(1)],
+    idle && ["Delete this page", async () => { if (!(await askBox("Delete this page and its text?", { ok: "Delete" }))) return; doc.pages.splice(doc.pages.indexOf(page.id), 1); pages.delete(page.id); state.undo = []; $("undo").disabled = true; store.save(doc); await store.forget(page); tally(doc); renderCheck(); showProgress(); }],
+  ]);
+}
+/** Type over a whole line. Enter saves, Esc leaves it as it was. */
+function typeLine(page, line) {
+  const r = rowOf(line); if (!r || r.querySelector(".edit")) return;
+  r.querySelector(".words,.quiet")?.remove();
+  const t = el("textarea", { className: "edit", rows: 1, value: lineText(line), dir: way(line.dir), ariaLabel: "The line", spellcheck: false });
+  const fit = () => { t.style.height = "auto"; t.style.height = t.scrollHeight + 4 + "px"; };
+  let over = false;
+  const end = (save) => {
+    if (over) return; over = true;
+    const text = stringWords(t.value, line.dir).join(" "), before = lineText(line); t.remove(); r.key = "";
+    if (!save || text === line.words.map((w) => w.t).join(" ")) return renderPage(page);
+    keepUndo(page);
+    const { words, pairs } = retype(line.words, text); line.words = words;
+    if (!line.ai) line.ai = words.map((w, i) => ((w.s = i), w.t));
+    lineChanged(page, line, before);
+    (async () => { for (const [from, to, s] of pairs) await learn(page, line, s, from, to); })();
+  };
+  t.oninput = fit; t.onblur = () => end(true);
+  t.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); end(true); } else if (e.key === "Escape") end(false); };
+  r.append(t); fit(); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+}
+
+// ---------- The finished document ----------
+const autoParas = (doc) => docPages(doc).flatMap((p) => pageParagraphs(p.lines, doc.flow));
+const paras = (doc) => doc.final?.paras || autoParas(doc);
+function renderText() {
+  const doc = state.doc, list = paras(doc);
+  $("flow").value = doc.flow ? "flow" : "lines";
+  $("page").replaceChildren(...(list.length ? list : [{ text: "", dir: lang() === "mix" ? "L" : "R" }]).map((p) => { const e = el("p", { dir: way(p.dir) }); if (p.text) e.textContent = p.text; else e.append(el("br")); return e; }));
+  const b = $("behind"); b.hidden = !doc.final?.behind;
+  if (!b.hidden) b.replaceChildren(el("span", { textContent: "Some words you changed under Check after editing here aren't in this document." }), el("button", { textContent: "Make the document again from Check", onclick: startOver }));
+}
+async function startOver() {
+  if (state.doc.final && !(await askBox("Make the document again from the checked lines? What you typed in the document itself will be lost.", { ok: "Make it again" }))) { renderText(); return false; }
+  delete state.doc.final; store.save(state.doc); renderText(); return true;
+}
+$("flow").onchange = async () => { const doc = state.doc, was = doc.flow; doc.flow = $("flow").value === "flow"; if (doc.final && !(await startOver())) doc.flow = was; store.save(doc); renderText(); };
+let textTimer = 0;
+function readText() { // what stands in the document now
+  textTimer = 0;
+  const doc = state.doc; if (!doc) return;
+  const kids = [...$("page").childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim());
+  const list = kids.flatMap((n) => { const t = (n.innerText ?? n.textContent).replace(/\u00a0/g, " ").replace(/\n$/, ""); return t.split("\n").map((text) => ({ text, dir: n.dir === "ltr" ? "L" : n.dir === "rtl" ? "R" : mainWay(text) })); });
+  doc.final = { paras: list, pages: doc.final?.pages || docPages(doc).filter((p) => p.status === "done").map((p) => p.id), ...(doc.final?.behind ? { behind: true } : {}) }; store.save(doc);
+}
+$("page").oninput = () => { for (const n of $("page").children) if (!n.dir) n.dir = way(mainWay(n.textContent)); clearTimeout(textTimer); textTimer = setTimeout(readText, 400); };
+$("page").onpaste = (e) => { e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain")); };
+const settle = () => { if (textTimer) { clearTimeout(textTimer); readText(); } };
+const fileName = () => (state.doc.title || "Notes").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").trim().slice(0, 100) || "Notes";
+const plainText = () => paras(state.doc).map((p) => p.text).join("\n");
+async function saveFile(name, data) {
+  const downloads = await window.claude?.use("downloads").catch(() => null);
+  if (!downloads) return toast("Files can't be saved from this view. Use Copy, or open the page on claude.ai in a browser.");
+  try { await downloads.save({ filename: name, data }); }
+  catch (e) { if (e?.code !== "declined") toast(e?.code === "rate_limited" ? "Another file is still waiting for your answer." : "The file couldn't be saved here. Use Copy, or open the page in a browser."); }
+}
+$("word").onclick = () => { settle(); saveFile(fileName() + ".docx", wordFile("", paras(state.doc))); };
+$("plain").onclick = () => { settle(); saveFile(fileName() + ".txt", "\ufeff" + plainText()); };
+$("copy").onclick = async () => { settle(); try { await navigator.clipboard.writeText(plainText()); toast("Copied."); } catch { getSelection().selectAllChildren($("page")); toast("Selected. Press Ctrl+C (Cmd+C on a Mac) to copy."); } };
+
+// ---------- Documents ----------
+function showView(v) {
+  settle(); closePanel(); state.view = v;
+  $("checkView").hidden = v !== "check"; $("textView").hidden = v !== "text";
+  $("tabCheck").ariaSelected = v === "check"; $("tabText").ariaSelected = v === "text";
+  if (v === "text") renderText();
+}
+$("tabCheck").onclick = () => showView("check"); $("tabText").onclick = () => showView("text");
+function tally(doc) { const ps = docPages(doc); if (ps.length === doc.pages.length) { doc.unsure = ps.reduce((a, p) => a + p.lines.reduce((b, l) => b + l.words.filter(isUnsure).length, 0), 0); store.save(doc); } }
+async function openDoc(doc) {
+  if (state.doc !== doc) { state.undo = []; $("undo").disabled = true; }
+  state.doc = doc; remember("hw-doc", doc.id); progressNote = "";
+  $("homeView").hidden = true; $("docView").hidden = false; $("title").value = doc.title; $("checkView").replaceChildren();
+  showView("check"); renderCheck(); showProgress(); scrollTo(0, 0);
+  if (doc.pages.some((id) => !pages.has(id)) || !doc.fresh) await loadPages(doc);
+}
+/** A document's pages from the account (another device's work), when newer than here. */
+async function loadPages(doc) {
+  if (!store.db) return;
+  doc = docs.get(doc.id); const missing = doc.pages.some((id) => !pages.has(id));
+  if (missing && state.doc === doc) notice("Opening…");
+  try {
+    for (const p of await store.accountPages(doc.id)) { const here = pages.get(p.id); if (p.kind === "page" && (!here || (p.updated > here.updated && here.status !== "reading" && !state.sel))) { calm(p); pages.set(p.id, p); store.keepLocal(p); if (here) canvases.delete(p.id); } }
+    Object.defineProperty(doc, "fresh", { value: true, enumerable: false, configurable: true });
+  } catch (e) { console.warn(e); if (missing) toast("This document couldn't be loaded from your account. Check the connection and open it again."); }
+  if (state.doc === doc) { $("checkView").replaceChildren(); renderCheck(); showProgress(); }
+}
+/** Pages that were being read when the page was closed wait for "Continue reading". */
+function calm(p) { if (p.status === "reading") p.status = p.lines.length && !p.lines.some((l) => l.st === "wait") ? "done" : "paused"; for (const l of p.lines) if (l.old) { l.words = l.old; l.st = "done"; delete l.old; } }
+function goHome() { settle(); closePanel(); state.doc = null; remember("hw-doc", ""); $("docView").hidden = true; $("homeView").hidden = false; renderHome(); scrollTo(0, 0); }
+$("homeBtn").onclick = goHome;
+$("title").onchange = () => { state.doc.title = $("title").value.trim() || "Notes"; $("title").value = state.doc.title; store.save(state.doc); };
+$("title").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
+let addTo = null;
+$("more").onclick = () => { addTo = state.doc; $("files").click(); };
+$("del").onclick = async () => {
+  const doc = state.doc; if (!(await askBox(`Delete “${doc.title}” with its pages and text? This can't be undone.`, { ok: "Delete" }))) return;
+  const list = docPages(doc); if (list.some((p) => p.status === "reading")) state.reading?.ctl.abort();
+  goHome(); docs.delete(doc.id); for (const p of list) pages.delete(p.id); renderHome();
+  await Promise.all(list.map((p) => store.forget(p)));
+  store.save({ id: doc.id, kind: "doc", deleted: true }); // so another device doesn't bring it back
+};
+function renderHome() {
+  const list = [...docs.values()].sort((a, b) => b.created - a.created);
+  $("noDocs").hidden = !!list.length;
+  $("docs").replaceChildren(...list.map((d) => el("li", {}, el("button", { onclick: () => openDoc(d) }, el("b", {}, el("bdi", { textContent: d.title })), el("span", { textContent: `${d.pages.length} page${d.pages.length === 1 ? "" : "s"}${d.unsure ? `, ${d.unsure} to check` : ""} · ${new Date(d.created).toLocaleDateString()}` })))));
+  renderWriters();
+}
+
+// ---------- Whose handwriting ----------
+function currentWriter() {
+  // The first person has the same id on every device, and is saved only once there is something to
+  // remember, so a new device never puts an empty one over what was learned.
+  if (!writers.has("w-me")) writers.set("w-me", { id: "w-me", kind: "writer", name: "My handwriting", fixes: {}, samples: [], created: 0, updated: 0 });
+  return writers.get(remember("hw-writer")) || writers.get("w-me");
+}
+function addWriter(name) { const w = { id: newId("w"), kind: "writer", name, fixes: {}, samples: [], created: Date.now() }; writers.set(w.id, w); store.save(w); return w; }
+function renderWriters() {
+  const now = currentWriter();
+  $("writer").replaceChildren(...[...writers.values()].sort((a, b) => a.created - b.created).map((w) => el("option", { value: w.id, textContent: w.name, selected: w === now })), el("option", { value: "+", textContent: "Another person…" }));
+  const list = recentFixes(now.fixes, 200);
+  $("learnt").hidden = !list.length;
+  $("fixes").replaceChildren(...list.map(([a, b]) => el("li", {}, el("bdi", { textContent: a }), " → ", el("bdi", { textContent: b }), el("button", { textContent: "Forget", onclick: () => { now.fixes[a] = now.fixes[a].filter((f) => f.to !== b); if (!now.fixes[a].length) delete now.fixes[a]; now.samples = now.samples.filter((s) => s.from !== a || s.t !== b); store.save(now); renderWriters(); } }))));
+}
+$("writer").onchange = async () => {
+  if ($("writer").value === "+") { const name = await askBox("Whose handwriting is it?", { ok: "Add", input: "" }); if (name) remember("hw-writer", addWriter(name).id); }
+  else remember("hw-writer", $("writer").value);
+  renderWriters();
+};
+for (const r of document.querySelectorAll("input[name=lang]")) r.onchange = () => remember("hw-lang", r.value);
+if (remember("hw-lang") === "mix") $("langMix").checked = true;
+
+// ---------- Files in ----------
+$("choose").onclick = (e) => { e.stopPropagation(); addTo = null; $("files").click(); };
+$("drop").onclick = () => { addTo = null; $("files").click(); };
+$("files").onclick = (e) => e.stopPropagation();
+$("files").onchange = () => { const f = [...$("files").files]; $("files").value = ""; if (f.length) addFiles(f, addTo); };
+addEventListener("dragover", (e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); $("drop").classList.add("over"); } });
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) $("drop").classList.remove("over"); });
+addEventListener("drop", (e) => { if (!e.dataTransfer?.files.length) return; e.preventDefault(); $("drop").classList.remove("over"); addFiles(e.dataTransfer.files, state.doc); });
+addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length && !e.target.closest?.("#page,input,textarea")) { e.preventDefault(); addFiles(f, state.doc); } });
+addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && state.doc && state.view === "check" && !e.target.closest?.("input,textarea") && state.undo.length) { e.preventDefault(); undo(); } });
+
+// ---------- Backups ----------
+const dataUrl = (b) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
+const dataBlob = (u) => { const [h, b] = u.split(","), s = atob(b), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return new Blob([a], { type: h.match(/data:([^;]+)/)?.[1] || "image/jpeg" }); };
+$("backUp").onclick = async () => {
+  toast("Putting the backup together…");
+  for (const d of docs.values()) if (d.pages.some((id) => !pages.has(id))) await loadPages(d);
+  const parts = [`{"app":"handwriting-claude","version":1,"writers":${JSON.stringify([...writers.values()])},"docs":${JSON.stringify([...docs.values()])},"pages":[`]; let n = 0;
+  for (const d of docs.values()) for (const p of docPages(d)) { const b = await store.picture(p); parts.push((n++ ? "," : "") + JSON.stringify({ ...p, asset: null, picture: b ? await dataUrl(b) : null })); }
+  parts.push("]}");
+  await saveFile(`handwriting-backup-${new Date().toLocaleDateString("en-CA")}.json`, new Blob(parts, { type: "application/json" }));
+};
+$("bringIn").onclick = () => $("backupFile").click();
+$("backupFile").onchange = async () => {
+  const f = $("backupFile").files[0]; $("backupFile").value = ""; if (!f) return;
+  let data; try { data = JSON.parse(await f.text()); } catch { return toast("That file isn't a backup."); }
+  try {
+    const n = data?.app === "handwriting-claude" ? await bringOwn(data) : Array.isArray(data?.docs) && Array.isArray(data?.writers) ? await bringOld(data) : -1;
+    if (n < 0) return toast("That file isn't a backup.");
+    renderHome(); toast(`Brought in ${n} document${n === 1 ? "" : "s"} and the corrections.`);
+  } catch (e) { console.warn(e); renderHome(); toast("The backup is damaged; only part of it could be brought in."); }
+};
+async function bringOwn(data) {
+  for (const w of data.writers) if (!writers.has(w.id)) { writers.set(w.id, w); store.save(w); }
+  for (const { picture, ...p } of data.pages) if (!pages.has(p.id)) { calm(p); pages.set(p.id, p); if (picture) await store.savePicture(p, dataBlob(picture)); store.save(p); }
+  let n = 0; for (const d of data.docs) if (!docs.has(d.id)) { docs.set(d.id, d); store.save(d); n++; }
+  return n;
+}
+/** A backup of the earlier converter: its pages with their lines, and what it learned. */
+async function bringOld(data) {
+  const who = new Map();
+  for (const o of data.writers) {
+    const w = [...writers.values()].find((x) => x.name === o.name) || (data.writers.length === 1 ? currentWriter() : null) || addWriter(o.name || "My handwriting"); who.set(o.id, w);
+    for (const [from, x] of Object.entries(o.memory?.fixes || {})) if (x?.to) learnFix(w.fixes, from, x.to, Date.parse(x.at) || Date.now());
+    for (const e of o.wordExamples || []) if (typeof e.crop === "string" && w.samples.length < 30) w.samples.push({ t: e.text, from: e.misread, img: e.crop });
+    store.save(w);
+  }
+  const mixed = /english|mixed/i.test(data.app || ""); let n = 0;
+  for (const o of data.docs) {
+    const id = "d-old-" + String(o.id).replace(/[^\w-]/g, "").slice(0, 60); if (docs.has(id)) continue;
+    const doc = { id, kind: "doc", title: o.title || o.name || "Notes", lang: mixed ? "mix" : "he", writer: (who.get(o.writerId) || currentWriter()).id, pages: [], created: Date.parse(o.createdAt || o.updatedAt || "") || Date.now(), flow: false };
+    for (const q of o.pages || []) {
+      if (typeof q.image !== "string") continue;
+      const page = { id: newId("p"), kind: "page", doc: id, status: "done", lines: (q.lines || []).map((l) => {
+        const t = answerWords((l.text || "").replace(/[⟦⟧]/g, "")), dir = l.dir === "ltr" ? "L" : l.dir === "rtl" ? "R" : mixed ? mainWay(l.text || "") : "R";
+        return { id: newId("l"), box: l.top != null ? { top: l.top, bottom: l.bottom, left: l.left ?? 0, right: l.right ?? 1000 } : null, dir, words: t, ai: t.map((w) => w.t), st: t.length ? "done" : "empty" };
+      }) };
+      if (!page.lines.length) page.status = "waiting", page.noLines = true;
+      await store.savePicture(page, dataBlob(q.image)); pages.set(page.id, page); store.save(page); doc.pages.push(page.id);
+    }
+    docs.set(id, doc); store.save(doc); n++;
+  }
+  return n;
+}
+
+// ---------- Start ----------
+addEventListener("pagehide", () => { settle(); store.flush(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) { settle(); store.flush(); } });
+const takeItem = (i) => {
+  const m = i.kind === "doc" ? docs : i.kind === "writer" ? writers : i.kind === "page" ? pages : null; if (!m) return;
+  if (i.deleted) m.delete(i.id); else m.set(i.id, i);
+};
+(async () => {
+  const local = await store.localItems(), here = new Map(local.map((i) => [i.id, i]));
+  for (const i of local) { if (i.kind === "page") calm(i); takeItem(i); }
+  renderHome();
+  const last = docs.get(remember("hw-doc")); if (last && !state.doc) openDoc(last);
+  let account = false;
+  try {
+    account = await store.connect();
+    if (account) {
+      for (const i of await store.accountItems()) {
+        const h = here.get(i.id), live = docs.get(i.id) || writers.get(i.id);
+        here.delete(i.id);
+        if (Math.max(h?.updated || 0, live?.updated || 0) >= i.updated) { if ((live || h).updated > i.updated) store.push(live || h); continue; }
+        takeItem(i); store.keepLocal(i);
+        if (state.doc?.id === i.id && !i.deleted) { state.doc = docs.get(i.id); $("title").value = i.title; } else if (state.doc?.id === i.id) goHome();
+      }
+      for (const i of here.values()) if (i.sent !== i.updated) await store.push(docs.get(i.id) || writers.get(i.id) || pages.get(i.id) || i); // made here while the account couldn't be reached
+      for (const p of pages.values()) if (!p.asset && docs.has(p.doc)) store.picture(p);
+      if (state.doc) loadPages(state.doc);
+    }
+  } catch (e) { console.warn("Account storage:", e); }
+  if (!state.doc) renderHome();
+  $("saved").textContent = account ? "Saved in your Claude account" : "Saved on this device";
+})();

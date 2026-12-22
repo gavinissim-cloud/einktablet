@@ -1,0 +1,67 @@
+// The text logic on its own: node converter/claude/tests/text.test.mjs
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+const dir = new URL("..", import.meta.url).pathname, ctx = vm.createContext({ TextEncoder, Blob, console });
+const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype pageParagraphs wordFile isGlued".split(" ");
+vm.runInContext(readFileSync(dir + "word.js", "utf8").replace('"use strict";', "") + readFileSync(dir + "text.js", "utf8").replace('"use strict";', "") + `;globalThis.T={${names}}`, ctx);
+const T = Object.fromEntries(Object.entries(ctx.T)), j = (x) => JSON.parse(JSON.stringify(x));
+let n = 0; const eq = (a, b, m) => { assert.deepEqual(j(a), b, m); n++; };
+
+// Where the words stand on the page, from right to left
+eq(T.placeOrder(["אמר", "רבא", "לא"], "R"), [0, 1, 2]);
+eq(T.placeOrder(["He", "asks", "why"], "L"), [2, 1, 0]);
+eq(T.placeOrder(["He", "asks", "ממה", "נפשך", "then"], "L"), [4, 2, 3, 1, 0], "a Hebrew phrase in an English line runs right to left");
+eq(T.placeOrder(["אמר", "see", "page", "12", "כאן"], "R"), [0, 3, 2, 1, 4], "an English phrase in a Hebrew line runs left to right");
+eq(T.placeOrder(["in", "ברכות", ":", "He"], "L"), [3, 2, 1, 0], "a mark on the English side stands to the right of the Hebrew word");
+eq(T.placeOrder(["דף", "ו:", "says"], "L"), [2, 0, 1]);
+
+// Plain text for other programs, checked against the Unicode rules by hand
+eq(T.lineString(["asks", "ו:", "then"], "L"), "asks ו:\u200f then", "a mark that belongs to the Hebrew stays on its left");
+eq(T.lineString(["in", "ברכות", ":", "He"], "L"), "in ברכות\u200e: He");
+eq(T.lineString(["אמר", "(see", "it)", "כאן"], "R"), "אמר \u200e(see it)\u200e כאן");
+for (const [w, d] of [[["asks", "ו:", "then"], "L"], [["in", "ברכות", ":", "He"], "L"], [["אמר", "(see", "it)", "כאן"], "R"], [['רש"י', "ד\"ה", "(א)"], "R"]]) eq(T.stringWords(T.lineString(w, d), d), w, "back to the same words");
+
+// Claude's answer
+eq(T.parseAnswer('#1 R אמר ⟦רבא|רבה|רבי⟧, בשם רש"י\n#2 L He asks ⟦ממה|מהו⟧ נפשך\n#3 -\n#4 R חצי', false), [
+  { n: 1, dir: "R", words: [{ t: "אמר", s: 0 }, { t: "רבא,", u: 1, a: ["רבה,", "רבי,"], s: 1 }, { t: "בשם", s: 2 }, { t: 'רש"י', s: 3 }] },
+  { n: 2, dir: "L", words: [{ t: "He", s: 0 }, { t: "asks", s: 1 }, { t: "ממה", u: 1, a: ["מהו"], s: 2 }, { t: "נפשך", s: 3 }] },
+  { n: 3, dir: null, words: [] }], "the last line isn't finished yet");
+eq(T.parseAnswer("#4 R חצי", true).length, 1);
+eq(T.parseAnswer("Here are the lines:\n12 people came\n\n#7 L 12 people came", true), [{ n: 7, dir: "L", words: [{ t: "12", s: 0 }, { t: "people", s: 1 }, { t: "came", s: 2 }] }], "talk around the answer is not a line");
+eq(T.parseAnswer("#3@120-168 R שלום", true), [{ n: 3, dir: "R", words: [{ t: "שלום", s: 0 }], top: 120, bottom: 168 }]);
+eq(T.parseAnswer("#12+ R שורה\n#0+ L top\n#4+ -", true).map((r) => [r.n, r.after, r.dir, r.words.length]), [[12, true, "R", 1], [0, true, "L", 1]], "lines the line finder missed");
+eq(T.parseAnswer("#5 R - כן", true)[0].words.length, 2, "a dash with words after it is writing");
+eq(T.answerWords('גמ׳ ⟦הי׳|הו׳⟧ ״כן״').map((w) => w.t), ["גמ'", "הי'", '"כן"']);
+eq(T.answerWords("א ⟦לא היה|לאהיה⟧ ב").map((w) => [w.t, w.u || 0]), [["א", 0], ["לא", 1], ["היה", 1], ["ב", 0]]);
+eq(T.answerWords("א ⟦נשבר").map((w) => w.t), ["א", "נשבר"], "a bracket never closed is just a word");
+eq(T.answerWords("מ⟦ח|ה⟧ר"), [{ t: "מחר", u: 1, a: ["מהר"], s: 0 }]);
+eq(T.parseReadings("1. ממה\n- מהו\n`ממה`\nI think this could also be read in a few other ways\nמנה"), ["ממה", "מהו", "מנה"]);
+
+// Corrections: offered, not applied; changing back undoes them
+const f = {};
+eq(T.learnFix(f, "שומן,", "גמ',", 1), { from: "שומן", to: "גמ'" });
+T.learnFix(f, "שומן", "גמ'", 2); T.learnFix(f, "שומן", "שומר", 3);
+eq(T.pastFixes(f, "(שומן)"), ["(גמ')", "(שומר)"]);
+eq(T.pastFixes(f, "constructor"), []);
+T.learnFix(f, "גמ'", "שומן", 4);
+eq(T.pastFixes(f, "שומן"), ["שומר"]);
+eq(T.learnFix(f, "אב", "א ב", 5), null);
+eq(T.recentFixes(f, 5), [["גמ'", "שומן"], ["שומן", "שומר"]]);
+
+// Typing over a whole line keeps the words that didn't change
+const W = T.answerWords("אמר ⟦רבא|רבה⟧ בשם רב"), r = T.retype(W, "אמר רבה בשם רב הונא");
+eq(r.words.map((w) => [w.t, w.s, w.ok || 0]), [["אמר", 0, 0], ["רבה", 1, 1], ["בשם", 2, 0], ["רב", 3, 0], ["הונא", 3, 1]]);
+eq(r.pairs, [["רבא", "רבה", 1]]);
+eq(T.retype(W, "").words, []);
+
+// Paragraphs
+const ln = (t, top, left = 100, right = 900, d = "R") => ({ dir: d, box: { top, bottom: top + 30, left, right }, words: T.answerWords(t) });
+const pg = [ln("אחת שתים", 100), ln("שלוש", 140, 600), ln("ארבע", 180), ln("חמש", 220, 100, 800), ln("שש", 260), ln("", 300)];
+eq(T.pageParagraphs(pg, false).length, 5);
+eq(T.pageParagraphs(pg, true).map((p) => p.text), ["אחת שתים שלוש", "ארבע", "חמש שש"]);
+
+// The Word file: a Hebrew phrase in an English line is one right-to-left run
+const xml = await T.wordFile("Notes", [{ text: T.lineString(["asks", "ממה", "נפשך:", "then"], "L"), dir: "L" }, { text: 'אמר רש"י', dir: "R" }]).text();
+assert(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">ממה נפשך:<\/w:t>/.test(xml)); assert(xml.includes("<w:bidi/>")); assert(xml.includes("רש&quot;י")); n += 3;
+console.log(`text: ${n} checks passed`);

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Handwriting converter</title>
+<meta name="claude:search" content="A tool that turns photos or PDFs of handwritten notes, in Hebrew or in English with Hebrew mixed in, into typed text using the viewer's own Claude plan. Each handwritten line is shown above its typed words; unsure words are highlighted, and clicking a word gives other readings of it. The result is edited as a document and saved as a Word file. Also: handwriting OCR, ktav reader, notes to text.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;500;700&family=Rubik:wght@400;500;600&family=Gveret+Levin&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <button id="homeBtn" class="brand">Handwriting converter</button>
+  <span id="saved" role="status"></span>
+</header>
+
+<main id="homeView">
+  <section class="hero">
+    <div class="intro">
+      <h1>Handwriting converter</h1>
+      <p>Photograph your notes and get them typed, letter for letter. Claude does the reading on the plan you already have, so there is no charge for a page.</p>
+      <fieldset id="langs"><legend>What is on the page?</legend>
+        <label><input type="radio" name="lang" id="langHe" value="he" checked><span>Hebrew</span></label>
+        <label><input type="radio" name="lang" id="langMix" value="mix"><span>English and Hebrew</span></label>
+      </fieldset>
+      <label class="field" for="writer">Whose handwriting?<select id="writer"></select></label>
+    </div>
+    <div class="sheet" id="drop">
+      <p class="hand" dir="rtl" lang="he" aria-hidden="true">נר לרגלי דברך ואור לנתיבתי</p>
+      <p class="typed" dir="rtl" lang="he" aria-hidden="true">נר לרגלי <mark>דברך</mark> ואור לנתיבתי</p>
+      <div class="put"><button id="choose" class="main">Choose photos or a PDF</button><span>or drop them here</span></div>
+      <input type="file" id="files" accept="image/*,application/pdf" multiple hidden>
+    </div>
+  </section>
+  <section class="list">
+    <h2>Your documents</h2>
+    <ul id="docs"></ul>
+    <p id="noDocs">Nothing here yet. Your first page will be kept here after it is read.</p>
+    <div class="folds">
+      <details id="learnt"><summary>What was learned from your corrections</summary><p class="small">These are offered as a choice when the same reading comes up, and shown to Claude when it reads this handwriting. Nothing is changed by itself.</p><ul id="fixes"></ul></details>
+      <details><summary>Backup</summary><p class="small">Bring in a backup from the earlier converter (Hebrew or Hebrew + English) or from this one: documents and corrections.</p><div class="row"><button id="bringIn">Bring in a backup</button><button id="backUp">Download a backup</button></div><input type="file" id="backupFile" accept=".json,application/json" hidden></details>
+    </div>
+  </section>
+</main>
+
+<main id="docView" hidden>
+  <div class="bar">
+    <input id="title" aria-label="Name of the document" dir="auto" autocomplete="off">
+    <div class="row">
+      <div class="tabs" role="tablist"><button id="tabCheck" role="tab" aria-selected="true">Check</button><button id="tabText" role="tab" aria-selected="false">Document</button></div>
+      <button id="next" class="main">Check words</button>
+      <button id="undo" disabled>Undo</button>
+      <button id="more">Add pages</button>
+      <button id="del">Delete</button>
+    </div>
+  </div>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <div id="checkView"></div>
+  <div id="textView" hidden>
+    <div class="row tools">
+      <select id="flow" aria-label="Lines"><option value="lines">Keep my line breaks</option><option value="flow">Join lines into paragraphs</option></select>
+      <button id="word" class="main">Word file</button><button id="copy">Copy</button><button id="plain">Text file</button>
+    </div>
+    <p id="behind" class="notice" hidden></p>
+    <div id="page" class="paper" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="The document"></div>
+  </div>
+</main>
+
+<div id="panel" role="dialog" aria-label="Choices for this word" hidden></div>
+<div id="toast" role="status" hidden></div>
+<dialog id="box"><form method="dialog"><p id="boxText"></p><input id="boxInput" dir="auto" autocomplete="off"><div class="row"><button id="boxOk" value="ok" class="main">OK</button><button id="boxNo" value="no" formnovalidate>Cancel</button></div></form></dialog>
+
+<script src="ink.js"></script>
+<script src="word.js"></script>
+<script src="text.js"></script>
+<script src="read.js"></script>
+<script src="store.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
