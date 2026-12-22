@@ -7,7 +7,7 @@ const word = (page, t) => page.locator(".w", { hasText: new RegExp(`^${t}$`) }).
   const a = await open(), page = a.page; errs.push(a.errors); await answers(page, rows, "שומן"); await upload(page, await drawn(page, lines)); await settled(page);
   await word(page, "שומן").click(); await page.fill("#say", "גמ'"); await page.keyboard.press("Enter"); await page.waitForTimeout(200); await page.fill("#title", "שיעור א"); await page.keyboard.press("Enter"); await saved(page); await page.waitForTimeout(100);
   const account = await page.evaluate(() => T.account), keys = Object.keys(account);
-  check(keys.length === 3 && keys.every((k) => k.startsWith("data/users/u_1/")) && keys.some((k) => /\/pages\/p\w+$/.test(k)) && account["data/users/u_1/w-me"]?.fixes["שומן"][0].to === "גמ'", "saved in the person's own private part", keys.join());
+  check(keys.length === 4 && keys.includes("data/users/u_1/ink-w-me") && keys.every((k) => k.startsWith("data/users/u_1/")) && keys.some((k) => /\/pages\/p\w+$/.test(k)) && account["data/users/u_1/w-me"]?.fixes["שומן"][0].to === "גמ'", "saved in the person's own private part", keys.join());
   check(!(await page.evaluate(() => T.overlap)), "one write at a time for each item"); check(!JSON.stringify(account).includes('"sent"'), "no bookkeeping in the account");
   const files = await page.evaluate(() => T.files); check(Object.keys(files).length === 1, "the page's picture is kept once");
   // a reload on this device: everything is there, nothing is asked or written again

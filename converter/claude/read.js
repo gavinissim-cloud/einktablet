@@ -45,46 +45,81 @@ function ruledPage(page) {
   for (let v = 0; v <= 1000; v += 20) { const y = (v / 1000) * page.height, big = v % 100 === 0; g.fillRect(M - (big ? M * 0.25 : M * 0.12), y - 1, big ? M * 0.25 : M * 0.12, 3); if (v % 100 === 0) g.fillText(String(v), 2, Math.min(page.height - M * 0.2, Math.max(M * 0.2, y))); }
   return toPixels(c);
 }
-/** Words this writer corrected before, each picture with what it says printed under it. */
+/** Words of this writer that were misread or unsure before, each picture with what it says printed under it. */
 async function learnedSheet(samples) {
   const cells = [];
-  for (const s of samples.slice(0, 24)) { try { const im = new Image(); im.src = s.img; await im.decode(); cells.push({ im, t: s.t }); } catch {} }
+  for (const s of (samples || []).slice(0, 48)) { try { const im = new Image(); im.src = s.img; await im.decode(); cells.push({ im, t: s.t }); } catch {} }
   if (!cells.length) return null;
-  const CW = 240, CH = 120, cols = Math.min(6, cells.length), c = document.createElement("canvas");
+  const CW = 200, CH = 104, cols = Math.min(8, cells.length), c = document.createElement("canvas");
   c.width = CW * cols; c.height = CH * Math.ceil(cells.length / cols);
-  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.textAlign = "center"; g.strokeStyle = "#ccc";
+  const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.textAlign = "center"; g.strokeStyle = "#ccc";
   cells.forEach(({ im, t }, i) => {
-    const x = (i % cols) * CW, y = Math.floor(i / cols) * CH, k = Math.min((CW - 16) / im.width, 70 / im.height, 1.6);
-    g.drawImage(im, x + (CW - im.width * k) / 2, y + 4 + (70 - im.height * k) / 2, im.width * k, im.height * k);
-    g.fillStyle = "#0a58ff"; g.font = "26px Arial, sans-serif"; g.direction = hasHebrew(t) ? "rtl" : "ltr"; g.fillText(t, x + CW / 2, y + 106);
+    const x = (i % cols) * CW, y = Math.floor(i / cols) * CH, k = Math.min((CW - 12) / im.width, 64 / im.height, 1.6);
+    g.drawImage(im, x + (CW - im.width * k) / 2, y + 3 + (64 - im.height * k) / 2, im.width * k, im.height * k);
+    g.fillStyle = "#0a58ff"; g.font = "24px Arial, sans-serif"; g.direction = hasHebrew(t) ? "rtl" : "ltr"; g.fillText(t, x + CW / 2, y + 93, CW - 8);
     g.strokeRect(x + 0.5, y + 0.5, CW - 1, CH - 1);
   });
   return c;
 }
+/** Whole lines this writer has checked, each with what it says printed under it. */
+async function checkedSheet(lines) {
+  const rows = [];
+  for (const l of (lines || []).slice(0, 10)) { try { const im = new Image(); im.src = l.img; await im.decode(); rows.push({ im, t: l.t, dir: l.dir }); } catch {} }
+  if (!rows.length) return null;
+  const W = 1150, H = 66, ROW = 104, c = document.createElement("canvas"); c.width = W; c.height = ROW * rows.length;
+  const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.fillStyle = "#fff"; g.fillRect(0, 0, W, c.height); g.strokeStyle = "#ccc"; g.textAlign = "center"; g.font = "24px Arial, sans-serif";
+  rows.forEach(({ im, t, dir }, i) => {
+    const y = i * ROW, k = Math.min((W - 16) / im.width, H / im.height);
+    g.drawImage(im, (W - im.width * k) / 2, y + 3 + (H - im.height * k) / 2, im.width * k, im.height * k);
+    g.fillStyle = "#0a58ff"; g.direction = way(dir); g.fillText(t, W / 2, y + 93, W - 16); g.strokeRect(0.5, y + 0.5, W - 1, ROW - 1);
+  });
+  return c;
+}
+/** What Claude is shown of a writer's earlier corrections: {words, lines: pictures (or null), text}. */
+async function lessons(writer, ink, room, { lang, max = 60 } = {}) {
+  const fits = (t) => lang !== "he" || !hasLatin(t); // Hebrew pages learn from Hebrew only
+  const words = room > 0 ? await learnedSheet(writer?.samples?.filter((s) => fits(s.t))) : null, lines = room > (words ? 1 : 0) ? await checkedSheet(ink?.lines?.filter((l) => fits(l.t))) : null;
+  const fixes = recentFixes(writer?.fixes, 400).filter(([a, b]) => fits(a + b)).slice(0, max), mixed = confusions(writer?.fixes).filter(([a, b, n]) => n > 1 && fits(a + b));
+  const one = ([a, b, n]) => (!a ? `${b} was missed` : !b ? `${a} was read where there is none` : `${a} was read for ${b}`) + ` (${n} times)`;
+  const text = (fixes.length ? `\nReadings of this writer that were wrong before, and what the word really was: ${fixes.map(([a, b]) => `${a} → ${b}`).join(" ; ")}\n` : "")
+    + (mixed.length ? `Letters mistaken in this hand so far: ${mixed.map(one).join(" ; ")}. Look twice at these letters.\n` : "")
+    + (fixes.length ? "This shows which letters get confused in this hand. The same reading can well be right elsewhere: go by the strokes each time.\n" : "");
+  return { words, lines, text, pictures: [words, lines].filter(Boolean) };
+}
+const LESSON_PICTURES = {
+  words: "words by this same writer that were misread or hard to read before, each with what it really says in blue under it. Learn this writer's letter shapes from them",
+  lines: "whole lines by this same writer that they have checked, each with what it says in blue under it. Compare the letters with them",
+};
 
 // ---------- What Claude is asked ----------
 const RULES = {
   exact: `Write exactly what the pen wrote, letter by letter, in the writer's own spelling, grammar and shorthand. Do not correct, complete, expand, translate or smooth anything, and never put in a word because the sentence seems to call for it. If the strokes give a word that is odd or misspelled, write that.
-Use the rest of the writing to learn how this writer forms each letter, and to tell apart letters that look alike in this hand; where the strokes and the sense disagree, the strokes win.`,
+Use the rest of the writing to learn how this writer forms each letter, and to tell apart letters that look alike in this hand.
+When the same strokes fit more than one reading, take the one that is a real word and belongs there; when a known text is being quoted (Gemara, Rashi, Tosafos, a verse), that is its own wording, as far as the strokes allow it. Hebrew that means nothing, above all several such words in a row, is nearly always misread: go back to it letter by letter before you write it down. But a reading the strokes don't fit is wrong, however well it suits the sentence.`,
   marks: `Copy every mark that was written: " ' ( ) [ ] . , : ; ! ? - – = + and numbers. Add none that wasn't.
 Abbreviations are very common (רש"י, ת"ר, ד"ה, וכו', גמ', ע"ש, א"כ, ר' and thousands more). A short group of letters with a small stroke or two near its end is usually one: write it as written, with ' or ", never spelled out.`,
   unsure: `When the strokes of a word can honestly be read in more than one way, write it as ⟦best|second|third⟧: your best reading first, then up to four others, likeliest first. Every reading must fit those same strokes; not a synonym, not a guess from the sense. One word in each bracket. Do this for every word you would not bet on, and leave the words you are sure of plain.
 If a word can hardly be read at all, still give your best readings of its strokes this way.`,
+  letters: `Take care with these in cursive Hebrew:
+- י is only a short tick, often raised; ו is a stroke as tall as the other letters. So דף י. is not דף ו.
+- Two yuds (יי) are two short ticks side by side and look just like ". They are יי where that makes the word (חייב, עיין, דיין, חיים, שייך), and " only where the letters are really an abbreviation (ע"ש, ד"ה, רש"י).
+- Easily taken for each other: ב כ פ ; ד ר ך, and a ד with a curl for ק ; ה ח ת ; נ ג ; ז ו ן ; ס ם ט ; ע צ ש ; א and מ or לא ; ל and a tall mark. A small first letter (ש, ל, מ, ד, ה, ב) is easily overlooked.`,
   extras: `Leave out words the writer crossed out. Put a word written above the line where it belongs in the line.`,
 };
 /** The request for lines `items` ([{n}]) of a page. `lang` is "he" (Hebrew only) or "mix". */
-function linesPrompt({ lang, items, sheets, overview, learned, fixes, ruler, kept, first, last, whole }) {
+function linesPrompt({ lang, items, sheets, overview, learned, ruler, kept, first, last, whole }) {
   const nums = items.map((i) => i.n), pics = [];
   if (overview) pics.push("the whole page, so you can see the hand, the subject and how the lines run");
   if (sheets) pics.push(`${sheets > 1 ? `(${sheets} pictures) ` : ""}${overview ? "the same page's" : "a handwritten page's"} lines cut out one under the other. The blue number at the left of each line is ours, not the writer's`);
   if (ruler) pics.push("the page, with a blue ruler we added at its left: 0 is the top of the page, 1000 the bottom");
-  if (learned) pics.push("words by this same writer that were read wrongly before, each with what it really says in blue under it. Learn this writer's letter shapes from them");
+  if (learned?.words) pics.push(LESSON_PICTURES.words);
+  if (learned?.lines) pics.push(LESSON_PICTURES.lines);
   const letters = lang === "he"
     ? `The page is in Hebrew handwriting, usually cursive (ktav), often Torah study notes: Hebrew, Aramaic, or Yiddish. Use only Hebrew letters, numbers and marks, unless a word is plainly written in English letters. Every line is written right to left: R.`
     : `The page mixes English and Hebrew handwriting (Hebrew usually cursive), often Torah study notes: English sentences with Hebrew or Aramaic words and phrases in them. Use only English letters, Hebrew letters, numbers and marks. Write each word in the alphabet it is written in; never translate or transliterate. A word in the middle of an English line that makes no English word is very likely Hebrew.
-For each line say which way it was written: L for a line written left to right (English, also when it starts with a Hebrew word), R for one written right to left.
+For each line say which way it was written: L for a line written left to right, R for one written right to left. An English sentence that quotes Hebrew is L, even when most of its words are Hebrew: a line that starts at the left with an English word is L. R is for a line that begins at the right edge with Hebrew.
 Write the words in the order they are read. In an L line, a Hebrew phrase of several words is read from its right end: write its rightmost word first. In an R line, an English phrase is read from its left end.
-A mark right after a word in the other alphabet: attach it to the word when it stands where that word's own language ends it (left of a Hebrew word, right of an English word), as in דף ו: with the dots left of the ו. When it stands on the other side, put a space before it.`;
+Attach each mark to the word it belongs to: דף ו: and "כיצד" and [עיין תוס'].`;
   return `Read this handwriting for the person who wrote it. They need to know what the page says, not what it should say.
 
 The pictures, in order:
@@ -94,12 +129,14 @@ ${letters}
 
 ${RULES.exact}
 
+${RULES.letters}
+
 ${RULES.marks}
 
 ${RULES.unsure}
 
 ${RULES.extras}
-${ruler ? "" : "A cut-out line may show bits of the lines above and below it at its edges: leave those out.\n"}${fixes?.length ? `\nReadings of this writer that were wrong before, and what the word really was: ${fixes.map(([a, b]) => `${a} → ${b}`).join(" ; ")}\nThis shows which letters get confused in this hand. The same reading can well be right elsewhere: go by the strokes each time.\n` : ""}${kept?.length ? `\nThe writer has confirmed these words in it: ${kept.join(" , ")}\n` : ""}
+${ruler ? "" : "A cut-out line may show bits of the lines above and below it at its edges: leave those out.\n"}${learned?.text || ""}${kept?.length ? `\nThe writer has confirmed these words in it: ${kept.join(" , ")}\n` : ""}
 ${ruler ? `Answer with one row for each written line, top to bottom, and nothing else:
 #number@top-bottom ${lang === "he" ? "R" : "R or L"} the line's words
 where top and bottom are where the line's writing begins and ends on the blue ruler. For example:
@@ -111,19 +148,45 @@ For a cut-out with no writing in it, or only crossed-out writing: #number -
 If one cut-out clearly holds two full lines of writing, give two rows with the same number, the upper line first. If it holds parts of two separate columns (a drawn divider or a wide gap between them), give each column's part its own row with that number, ${lang === "he" ? "the right column first" : "in the order they are read"}.${overview && (first || last || whole) ? `
 The lines were cut out by a simple program that can miss some. When you have read them, look over the whole page ${first && last ? "" : first ? `from its top to line ${nums.at(-1)} ` : last ? `from line ${nums[0]} to its bottom ` : `between line ${nums[0]} and line ${nums.at(-1)} `}for lines of writing that are in none of the cut-outs. Give each its own row at the end, with the number of the line it stands under and a plus sign: #${nums[0]}+ ${lang === "he" ? "R" : "R or L"} the line's words. ${first ? "(#0+ for one above line 1.) " : ""}Usually there are none.` : ""}`}`;
 }
+const LETTERS = {
+  he: `Letters that often look alike in cursive Hebrew: ו ז י ן ; יי and " ; נ ג ; ד ר ך ק ; ה ח ת ; כ ב פ ; ס ם ט ; ע צ ש ; מ א ; ל on its own or joined; a ' or " taken for a letter, a small first letter missed.`,
+  mix: `Letters that often look alike: in cursive Hebrew ו ז י ן ; יי and " ; נ ג ; ד ר ך ק ; ה ח ת ; כ ב פ ; ס ם ט ; ע צ ש ; מ א ; in English a o u ; n u r v ; e c l i ; m w ; h b k ; t f. A ' or " can be taken for a letter, a small first letter missed.`,
+};
+const CHOICE_RULES = (lang) => `They are choices for the person who wrote it, to click on when the reading is wrong, so they must be what the strokes could really be:
+- Go by the shapes on the paper, letter by letter: which letters here could be other letters in this hand, where one letter could be two or two could be one. ${LETTERS[lang]}
+- Each must be a real word, name, number or abbreviation (${lang === "he" ? "Hebrew, Aramaic or Yiddish" : "English, Hebrew, Aramaic or Yiddish"}), written out in full as it would be written, and look much like what is on the paper, with about as many letters. When strokes and sense both fit, put it earlier.
+- Never a synonym or a word that only suits the sentence, never made-up letters, and never the same word again with other marks around it.`;
 /** The request for one word's other readings. */
-function wordPrompt({ lang, words, i, now, learned, fixes }) {
+function wordPrompt({ lang, words, i, now, learned }) {
   const around = words.map((w, k) => (k === i ? `[${w}]` : w)).slice(Math.max(0, i - 6), i + 7).join(" ");
   return `One handwritten word needs a closer look. The pictures, in order:
 - the word, cut out and enlarged (bits of its neighbours may show at the edges).
-- its whole line, with the word framed in blue.${learned ? "\n- words by this same writer that were read wrongly before, each with what it really says in blue under it." : ""}
+- its whole line, with the word framed in blue.${["words", "lines"].filter((k) => learned?.[k]).map((k) => `\n- ${LESSON_PICTURES[k]}.`).join("")}
 
 The line was read as (the word in square brackets, in reading order): ${around}
 The word was read as "${now}", and the writer wants to see what else it could be. If the frame is a little off, it is still the word in square brackets.
-${fixes?.length ? `Wrong readings of this writer before: ${fixes.map(([a, b]) => `${a} → ${b}`).join(" ; ")}\n` : ""}
+${learned?.text || ""}
 Go stroke by stroke, comparing with how this writer makes the same letters elsewhere in the line. ${lang === "he" ? "It is Hebrew handwriting, usually cursive; the word may be Hebrew, Aramaic, Yiddish or an abbreviation with ' or \"." : "It may be English, Hebrew (usually cursive), Aramaic or an abbreviation with ' or \"."}
-Give the five readings that fit these strokes best, likeliest first. Real readings of what is on the paper: not synonyms, and not words that only suit the sentence. Give "${now}" too if it belongs among them. If fewer than five fit, give fewer.
-Answer with the readings only, one on each row, nothing else.`;
+Give the six different readings that fit these strokes best, likeliest first ("${now}" may be one of them).
+${CHOICE_RULES(lang)}
+Answer with the six readings only, one on each row, nothing else.`;
+}
+/** The request for five other readings of many words: lines [{n, words: [text, ...], ask: [is this one asked?, ...]}]. */
+function choicesPrompt({ lang, lines, sheets, learned }) {
+  const count = lines.reduce((a, l) => a + l.ask.filter(Boolean).length, 0), k = lines[0].ask.findIndex(Boolean);
+  return `The numbered words in these handwritten lines each need five other readings. The pictures, in order:
+- ${sheets > 1 ? `(${sheets} pictures) ` : ""}a handwritten page's lines cut out one under the other. The blue number at the left of each line is ours.${learned?.words ? `\n- ${LESSON_PICTURES.words}.` : ""}
+
+What the lines were read as, in reading order, with a number and = in front of each word you are asked about:
+${lines.map((l) => `#${l.n}  ${l.words.map((w, i) => (l.ask[i] ? `${l.n}.${i + 1}=${w}` : w)).join(" ")}`).join("\n")}
+${learned?.text || ""}
+For every numbered word, find it in the picture, look at its strokes afresh, and give the five other words they are likeliest to be if that reading is wrong, likeliest first.
+${CHOICE_RULES(lang)}
+- All five different from each other and from the reading.
+If, looking again, the strokes clearly fit your first choice better than the reading, put ! right after the word's number. Only then: most readings are right.
+
+Answer with one row for each of the ${count} numbered words, in order, and nothing else: its number, then its five choices with | between them. For example:
+${lines[0].n}.${k + 1} ${lang === "he" ? "אחר|אחד|אחז|אתר|אמר" : "then|than|them|thin|when"}`;
 }
 
 // ---------- Asking ----------
@@ -142,13 +205,19 @@ function errorText(e) {
     default: return "The connection to Claude broke off. What was read is kept; continue when you're ready.";
   }
 }
-/** At most two requests at a time (Claude lets a page run a couple at once); a clicked word goes first. */
-const queue = { running: 0, waiting: [] };
-function inTurn(job, first = false) {
-  return new Promise((ok, no) => {
-    const run = async () => { queue.running++; try { ok(await job()); } catch (e) { no(e); } finally { queue.running--; queue.waiting.shift()?.(); } };
-    if (queue.running < 2) run(); else if (first) queue.waiting.unshift(run); else queue.waiting.push(run);
-  });
+/** At most two requests at a time (Claude lets a page run a couple at once). rank 0: a clicked word,
+ *  1: reading, 2: choices for words that nobody asked for yet, one at a time so a clicked word needn't wait. */
+const queue = { running: 0, quiet: 0, waiting: [] };
+function inTurn(job, rank = 1) {
+  return new Promise((ok, no) => { queue.waiting.push({ job, rank, ok, no }); nextTurn(); });
+}
+function nextTurn() {
+  while (queue.running < 2) {
+    const can = queue.waiting.filter((x) => x.rank < 2 || !queue.quiet).sort((a, b) => a.rank - b.rank)[0]; if (!can) return;
+    queue.waiting.splice(queue.waiting.indexOf(can), 1);
+    queue.running++; if (can.rank === 2) queue.quiet++;
+    (async () => can.job())().then(can.ok, can.no).finally(() => { queue.running--; if (can.rank === 2) queue.quiet--; nextTurn(); });
+  }
 }
 let sampleReady = null, tierNote = "";
 async function claudeSample() {
@@ -176,10 +245,10 @@ async function ask(prompt, canvases, { onText, signal } = {}) {
  * soon as it is written: {n, dir, words, top?, bottom?}. Resolves when all requests are done; rejects
  * with the first failure, after everything that did arrive was handed over.
  */
-async function readLines(page, items, { lang, writer, kept, whole, onLine, signal, halt }) {
+async function readLines(page, items, { lang, writer, ink, kept, whole, onLine, signal, halt }) {
   const { pictures } = await claudeSample();
-  const fixes = recentFixes(writer?.fixes, 40), learned = pictures > 1 && writer?.samples?.length ? await learnedSheet(writer.samples) : null;
-  const overview = pictures > 1 + !!learned ? toPixels(page) : null;
+  const learned = await lessons(writer, ink, Math.min(2, pictures - 2), { lang }), extra = learned.pictures.length;
+  const overview = pictures > 1 + extra ? toPixels(page) : null;
   const calls = [];
   if (!items) calls.push({ items: [{ n: 1 }], ruler: true });
   else {
@@ -189,14 +258,14 @@ async function readLines(page, items, { lang, writer, kept, whole, onLine, signa
   }
   const results = await Promise.allSettled(calls.map((call) => inTurn(async () => {
     if (signal?.aborted || halt?.aborted) throw { code: "cancelled" };
-    const sheets = call.ruler ? [ruledPage(page)] : lineSheets(page, call.items, Math.max(1, pictures - !!learned - !!overview));
+    const sheets = call.ruler ? [ruledPage(page)] : lineSheets(page, call.items, Math.max(1, pictures - extra - !!overview));
     const seen = call.ruler ? null : overview;
-    const prompt = linesPrompt({ lang, items: call.items, sheets: call.ruler ? 0 : sheets.length, ruler: call.ruler, overview: !!seen, learned: !!learned, fixes, kept, first: call.first, last: call.last, whole });
+    const prompt = linesPrompt({ lang, items: call.items, sheets: call.ruler ? 0 : sheets.length, ruler: call.ruler, overview: !!seen, learned, kept, first: call.first, last: call.last, whole });
     const wanted = new Set(call.items.map((i) => i.n)); let given = 0;
     const mine = (r) => call.ruler || (r.after ? whole && (wanted.has(r.n) || (call.first && !r.n)) : wanted.has(r.n));
     const take = (text, done) => { const rows = parseAnswer(text, done); for (; given < rows.length; given++) if (mine(rows[given])) onLine({ ...rows[given], dir: lang === "he" ? "R" : rows[given].dir || mainWay(rows[given].words.map((w) => w.t).join(" ")) }); };
     try {
-      const r = await ask(prompt, [...(seen ? [seen] : []), ...sheets, ...(learned ? [learned] : [])], { signal, onText: ({ text }) => take(text, false) });
+      const r = await ask(prompt, [...(seen ? [seen] : []), ...sheets, ...learned.pictures], { signal, onText: ({ text }) => take(text, false) });
       take(r.text, !r.truncated);
     } catch (e) { if (e?.text) take(e.text, false); throw e; }
   })));
@@ -204,7 +273,7 @@ async function readLines(page, items, { lang, writer, kept, whole, onLine, signa
   if (bad) throw bad.reason;
 }
 /** Other readings of one word: its enlarged picture, and its line with the word framed. */
-async function readWord(page, line, i, box, { lang, writer, signal }) {
+async function readWord(page, line, i, box, { lang, writer, ink, signal }) {
   const { pictures } = await claudeSample();
   const word = cleanPicture(cropLine(page, { top: line.box.top, bottom: line.box.bottom, left: Math.max(0, box.left - 4), right: Math.min(1000, box.right + 4) }));
   const k = Math.min(5, 320 / word.height, 1400 / word.width), big = document.createElement("canvas");
@@ -215,14 +284,52 @@ async function readWord(page, line, i, box, { lang, writer, signal }) {
   const s = strip.getContext("2d"); s.strokeStyle = "#0a58ff"; s.lineWidth = Math.max(3, strip.height * 0.04);
   s.strokeRect((box.left / 1000) * W - x0, s.lineWidth / 2, ((box.right - box.left) / 1000) * W, strip.height - s.lineWidth);
   if (pictures > 1) pics.push(toPixels(strip));
-  const learned = pictures > 2 && writer?.samples?.length ? await learnedSheet(writer.samples) : null;
-  if (learned) pics.push(learned);
+  const learned = await lessons(writer, ink, pictures - pics.length, { lang, max: 30 });
+  pics.push(...learned.pictures);
   const words = line.words.map((w) => w.t);
-  const r = await inTurn(() => { if (signal?.aborted) throw { code: "cancelled" }; return ask(wordPrompt({ lang, words, i, now: words[i], learned: !!learned, fixes: recentFixes(writer?.fixes, 20) }), pics, { signal }); }, true);
+  const r = await inTurn(() => { if (signal?.aborted) throw { code: "cancelled" }; return ask(wordPrompt({ lang, words, i, now: words[i], learned }), pics, { signal }); }, 0);
   return parseReadings(r.text);
+}
+/**
+ * Five other readings for many words of lines that were read. lines: [{n, box, words: [text], ask: [bool]}].
+ * onWord gets each as soon as it is written: {n, i (from 0), list, wrong}. Lines go a few at a time.
+ */
+async function readChoices(page, lines, { lang, writer, onWord, onPart = () => {}, signal }) {
+  const { pictures } = await claudeSample(), parts = [];
+  for (const l of lines) { const last = parts.at(-1), size = l.ask.filter(Boolean).length; if (last && last.size + size <= 80 && last.lines.length < 10) { last.lines.push(l); last.size += size; } else parts.push({ lines: [l], size }); }
+  for (const part of parts) await inTurn(async () => {
+    if (signal?.aborted) throw { code: "cancelled" };
+    const learned = await lessons(writer, null, Math.min(1, pictures - 1), { lang, max: 40 }), sheets = lineSheets(page, part.lines, Math.max(1, Math.min(3, pictures - learned.pictures.length)));
+    const known = new Map(part.lines.map((l) => [l.n, l])); let given = 0;
+    const take = (text, done) => { const rows = parseChoices(text, done); for (; given < rows.length; given++) { const r = rows[given]; if (known.get(r.n)?.ask[r.i - 1]) onWord({ ...r, i: r.i - 1 }); } };
+    try {
+      const r = await ask(choicesPrompt({ lang, lines: part.lines, sheets: sheets.length, learned }), [...sheets, ...learned.pictures], { signal, onText: ({ text }) => take(text, false) });
+      take(r.text, !r.truncated); onPart(part.lines);
+    } catch (e) { if (e?.text) take(e.text, false); throw e; }
+  }, 2);
 }
 
 // ---------- Where a word is on the page ----------
+/** Which way a line of an English and Hebrew page runs: by where its words stand in the ink when it has
+ *  both languages (what Claude says about that is sometimes wrong, and then the whole line shows flipped). */
+function lineWay(page, box, words, said) {
+  const t = words.map((w) => w.t), first = t.find((x) => hasHebrew(x) || hasLatin(x));
+  if (!t.some(hasHebrew)) return t.some(hasLatin) ? "L" : said || "L";
+  if (!t.some(hasLatin)) return said || "R";
+  const fit = (dir) => placeWords(page, box, placeOrder(t, dir).filter((i) => !onlyMarks(t[i])).map((i) => t[i]))?.cost;
+  try { const l = box && fit("L"), r = box && fit("R"); if (l != null && r != null && Math.abs(l - r) > 0.06) return l < r ? "L" : "R"; } catch (e) { console.warn(e); }
+  return hasLatin(first) ? "L" : said || mainWay(t.join(" "));
+}
+/** The number of the line's word that stands at `x` (thousandths of the page), or -1. */
+function wordAt(page, line, x) {
+  let best = -1, near = 1e9;
+  line.words.forEach((w, i) => {
+    if (onlyMarks(w.t) && line.words.length > 1) return;
+    const b = wordBox(page, line, w.s), d = b ? Math.max(0, b.left - x, x - b.right) + Math.abs((b.left + b.right) / 2 - x) / 1e4 : 1e9;
+    if (d < near) { near = d; best = i; }
+  });
+  return best;
+}
 /** The box (thousandths of the page) of word number `s` of the line as it was read (`line.ai`), or null. */
 const boxCache = new WeakMap();
 function wordBox(page, line, s) {

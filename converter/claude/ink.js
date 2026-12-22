@@ -481,6 +481,7 @@ function placeWords(page, box, words) {
     if (m < n) { const pad = (j2, side) => Math.min(unit * 0.3, Math.max(0, (cuts[j2].a - cuts[j2].b) / 2)) * side; out[m] = { top: box.top, bottom: box.bottom, right: Math.min(box.right, toPage(Math.min(W, cuts[i].b + (i ? pad(i, 1) : unit * 0.25)))), left: Math.max(box.left, toPage(Math.max(0, cuts[j].a - (j < C - 1 ? pad(j, 1) : unit * 0.25)))) }; }
     n = m; j = i;
   }
+  out.cost = cost[N][C - 1] / N; // how badly the words fit the ink
   return out;
 }
 /** A line's box cut to its writing from left to right (the page's edge or the table beside it isn't writing). */

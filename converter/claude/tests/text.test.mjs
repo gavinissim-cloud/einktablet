@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 const dir = new URL("..", import.meta.url).pathname, ctx = vm.createContext({ TextEncoder, Blob, console });
-const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype pageParagraphs wordFile isGlued".split(" ");
+const names = "wordWays wayRuns placeOrder lineString stringWords answerWords parseAnswer parseReadings pastFixes learnFix recentFixes retype pageParagraphs wordFile isGlued splitMarks joinMarks parseChoices tidyChoices confusions findPara".split(" ");
 vm.runInContext(readFileSync(dir + "word.js", "utf8").replace('"use strict";', "") + readFileSync(dir + "text.js", "utf8").replace('"use strict";', "") + `;globalThis.T={${names}}`, ctx);
 const T = Object.fromEntries(Object.entries(ctx.T)), j = (x) => JSON.parse(JSON.stringify(x));
 let n = 0; const eq = (a, b, m) => { assert.deepEqual(j(a), b, m); n++; };
@@ -63,5 +63,43 @@ eq(T.pageParagraphs(pg, true).map((p) => p.text), ["אחת שתים שלוש", "
 
 // The Word file: a Hebrew phrase in an English line is one right-to-left run
 const xml = await T.wordFile("Notes", [{ text: T.lineString(["asks", "ממה", "נפשך:", "then"], "L"), dir: "L" }, { text: 'אמר רש"י', dir: "R" }]).text();
-assert(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">ממה נפשך:<\/w:t>/.test(xml)); assert(xml.includes("<w:bidi/>")); assert(xml.includes("רש&quot;י")); n += 3;
+assert(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">ממה נפשך<\/w:t>/.test(xml)); assert(xml.includes("<w:bidi/>")); assert(xml.includes("רש&quot;י")); n += 3;
+
+// Marks beside a phrase in the other language stand where the writer puts them
+const split = (t, d = "L") => T.splitMarks(T.answerWords(t), d).map((w) => w.t).join("|");
+eq(split("he is פטור. [so"), "he|is|פטור|.|[so");
+eq(split("The גמ' on דף י. asks"), "The|גמ'|on|דף|י.|asks", "the dot of a page number is part of it");
+eq(split("see ברכות ב: there"), "see|ברכות|ב:|there");
+eq(split("case [עיין תוס' דף ו.]. we"), "case|[|עיין|תוס'|דף|ו.|].|we");
+eq(split('writes "אבג דהו" and'), 'writes|"אבג|דהו"|and', "quotes look the same either way");
+eq(split('writes "אבג דהו". So'), 'writes|"|אבג|דהו|".|So');
+eq(split('writes "אבג דהו'), 'writes|"אבג|דהו', "a quote that goes on in the next line");
+eq(split('it is רש"י.'), 'it|is|רש"י|.');
+eq(split("says (see תוס' שם) so"), "says|(see|תוס'|שם|)|so");
+eq(split("like רש\"י (שם) says"), 'like|רש"י|(שם)|says', "a bracket inside the phrase stays whole");
+eq(split("אמר etc. שם the word. שם", "R"), "אמר|etc.|שם|the|word|.|שם");
+eq(split("אמר רבא. לא שנו", "R"), "אמר|רבא.|לא|שנו", "Hebrew in a Hebrew line is left alone");
+const w1 = T.splitMarks(T.answerWords("is ⟦חייב.|חיוב.⟧ The"), "L"); eq(w1.map((w) => [w.t, w.s, w.a || 0]), [["is", 0, 0], ["חייב", 1, ["חיוב"]], [".", 1, 0], ["The", 2, 0]]);
+eq(T.joinMarks(w1, "L").map((w) => [w.t, w.a || 0]), [["is", 0], ["חייב.", ["חיוב."]], ["The", 0]]);
+eq(T.joinMarks(T.splitMarks(T.answerWords("case [עיין תוס'] we"), "L"), "L").map((w) => w.t).join(" "), "case [עיין תוס'] we");
+// Two Hebrew phrases with a dash between them in an English sentence stand in English order
+const seenAs = (t, d = "L") => { const w = T.splitMarks(T.answerWords(t), d).map((x) => x.t); return T.placeOrder(w, d).reverse().map((i) => w[i]).join(" "); };
+eq(seenAs('more טפח - ע"ש. The'), 'more טפח - ע"ש . The');
+eq(seenAs('is אבג דהו. - ע"ש.'), 'is דהו אבג . - ע"ש .');
+eq(seenAs('says "אבג - דהו" so'), 'says דהו" - "אבג so', "but not inside a quote");
+eq(seenAs("אמר one - two שם", "R"), "שם one - two אמר");
+for (const t of ['he is פטור. [so', 'case [עיין תוס\' דף ו.]. we', 'more טפח - ע"ש. The', 'writes "אבג דהו". So']) { const w = T.splitMarks(T.answerWords(t), "L").map((x) => x.t); eq(T.stringWords(T.lineString(w, "L"), "L"), j(w), "the text keeps its words: " + t); eq(T.lineString(w, "L").replace(/[\u200e\u200f]/g, ""), t); }
+assert(T.lineString(["more", "טפח", "-", 'ע"ש', ".", "The"], "L").includes("\u200e-\u200e")); n++;
+
+// Choices for many words
+eq(T.parseChoices("3.2 אחר|אחד|אחז\n3.4! דף | רב\nnothing\n#3.5: a|b\n4.1 ש", false), [{ n: 3, i: 2, wrong: false, list: ["אחר", "אחד", "אחז"] }, { n: 3, i: 4, wrong: true, list: ["דף", "רב"] }, { n: 3, i: 5, wrong: false, list: ["a", "b"] }]);
+eq(T.tidyChoices('"אחר,', ["אחד", '"אחד"', "אחר", "אחז.", "", "משהו אחר לגמרי וארוך", "'"]).slice(0, 1), ['"אחד,']);
+eq(T.tidyChoices("אחר", ["אחר.", "אחד", "אחד", "אחז", "."]), ["אחד", "אחז"]);
+eq(T.tidyChoices(".", ["אחד"]), []);
+// What gets mixed up in a hand
+const g = {}; for (const [a, b, k] of [["דף", "רף", 1], ["דבר", "רבר", 2], ['ח"ב', "חייב", 3], ["אבג", "קרשתצ", 4]]) T.learnFix(g, a, b, k);
+eq(T.confusions(g)[0], ["ד", "ר", 2]); assert(!T.confusions(g).some(([a]) => a === "ג")); n++;
+// The paragraph a line belongs to
+const ps = [{ text: "אמר רבא" }, { text: "so אמר רבא said" }, { text: "אמר רבא" }];
+eq([T.findPara(ps, "אמר רבא", 0), T.findPara(ps, "אמר רבא", 1), T.findPara(ps, "רבא said", 0), T.findPara(ps, "רב", 0), T.findPara(ps, "", 0)], [0, 2, 1, -1, -1]);
 console.log(`text: ${n} checks passed`);

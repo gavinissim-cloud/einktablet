@@ -54,6 +54,7 @@ mark{background:var(--hi);color:var(--hiInk);border-radius:3px;padding:0 3px}
 .folds{margin-top:28px;display:grid;gap:4px}
 summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:500;color:var(--penInk)}
 details>*:not(summary){margin-bottom:12px}
+#mixed{display:flex;flex-wrap:wrap;gap:4px 18px;padding:4px 0 10px;font-size:15px}
 #fixes{display:flex;flex-wrap:wrap;gap:8px}
 #fixes li{display:flex;align-items:center;gap:8px;border:1.5px solid var(--rule);border-radius:8px;padding-inline-start:12px}
 #fixes button{border:0;background:none;padding:0 12px;color:var(--soft)}
@@ -73,7 +74,8 @@ details>*:not(summary){margin-bottom:12px}
 .pg>header h2{font-size:18px}
 .pg>header span{color:var(--soft);font-size:15px}
 .line{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:0 6px;border-top:1.5px solid var(--rule);padding:10px 0 8px}
-.strip{position:relative;grid-column:1;background:var(--strip);border-radius:3px;overflow:hidden}
+.strip{cursor:pointer;position:relative;grid-column:1;background:var(--strip);border-radius:3px;overflow:hidden;width:calc(var(--w,1)*100%)}
+.ink{position:relative}
 .strip canvas{display:block;width:100%;height:auto}
 .none .strip{max-height:40px}
 .strip i{position:absolute;top:2%;bottom:2%;border:3px solid var(--margin);border-radius:6px;background:#ffe35233}
@@ -125,6 +127,7 @@ dialog form{display:grid;gap:14px}
   .bar .row{gap:6px}.bar button{padding:0 11px}
   #panel:not(.menu){position:fixed;left:8px!important;right:8px;top:auto!important;bottom:8px;width:auto}
   .line{grid-template-columns:minmax(0,1fr) 34px}.dots{width:34px}
+  .strip{width:100%;overflow-x:auto;scrollbar-width:none}.ink{width:calc(var(--w,1)*760px)}
   #docs span{max-width:42%}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}

@@ -64,7 +64,7 @@ export async function drawn(page, lines, { w = 1500, h = 0, step = 78, x = 110 }
   const u = await page.evaluate(({ lines, w, h, step, x }) => {
     const c = document.createElement("canvas"); c.width = w; c.height = h || 160 + lines.length * step; const g = c.getContext("2d");
     g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#111"; g.font = "40px 'DejaVu Sans',Arial,sans-serif";
-    lines.forEach((t, i) => { const he = /[\u05d0-\u05ea]/.test(t); g.direction = he ? "rtl" : "ltr"; g.textAlign = he ? "right" : "left"; g.fillText(t, he ? w - x : x, 120 + i * step); });
+    lines.forEach((t, i) => { const he = /^[^A-Za-z]*[\u05d0-\u05ea]/.test(t); g.direction = he ? "rtl" : "ltr"; g.textAlign = he ? "right" : "left"; g.fillText(t, he ? w - x : x, 120 + i * step); });
     return c.toDataURL("image/png");
   }, { lines, w, h, step, x });
   return Buffer.from(u.split(",")[1], "base64");
@@ -73,9 +73,15 @@ export const upload = (page, buffer, name = "notes.png", mimeType = "image/png")
 /** Makes the stand-in answer with these rows ([dir, text]) for whatever lines it is asked. */
 export const answers = (page, rows, word = "") => page.evaluate(({ rows, word }) => {
   T.rows = rows;
-  T.answer = async (p) => { if (p.startsWith("One handwritten word")) return word; const m = p.match(/nothing else: lines? (\d+)(?: to (\d+))?\./); let o = ""; for (let i = +m[1]; i <= +(m[2] || m[1]); i++) if (T.rows[i - 1]) o += `#${i} ${T.rows[i - 1][0]} ${T.rows[i - 1][1]}\n`; return o; };
+  T.five ||= (w) => [..."אבגדהו"].map((x) => [...w.replace(/[^\p{L}]/gu, "")].slice(0, -1).join("") + x).filter((x) => x !== w).slice(0, 5);
+  T.kind = (p) => (p.startsWith("One handwritten word") ? "word" : p.startsWith("The numbered words") ? "five" : "read");
+  T.of = (k) => T.calls.filter((c) => T.kind(c.prompt) === k);
+  T.answer = async (p) => { if (T.kind(p) === "word") return word;
+    if (T.kind(p) === "five") return [...p.split("in the order they are read").at(-1).split("in front of each word").at(-1).matchAll(/(\d+\.\d+)=(\S+)/g)].map((m) => `${m[1]}${T.wrong?.includes(m[2]) ? "!" : ""} ${T.five(m[2]).join("|")}`).join("\n") + "\n"; const m = p.match(/nothing else: lines? (\d+)(?: to (\d+))?\./); let o = ""; for (let i = +m[1]; i <= +(m[2] || m[1]); i++) if (T.rows[i - 1]) o += `#${i} ${T.rows[i - 1][0]} ${T.rows[i - 1][1]}\n`; return o; };
 }, { rows, word });
 export const settled = (page, n = 1) => page.waitForFunction((n) => typeof docs !== "undefined" && state.doc && state.doc.pages.length >= n && !state.reading && docPages(state.doc).every((p) => p.status === "done"), n, { timeout: 30000 });
+/** The page's quiet round of choices is over too. */
+export const chosen = (page) => page.waitForFunction(() => !state.reading && !choiceRun && !queue.running, null, { timeout: 30000 });
 export const texts = (page) => page.evaluate(() => docPages(state.doc).flatMap((p) => p.lines.map((l) => l.words.map((w) => w.t).join(" "))));
 let passed = 0;
 export function check(ok, what, more = "") { if (!ok) { console.error("FAILED: " + what, more); process.exitCode = 1; } else passed++; }

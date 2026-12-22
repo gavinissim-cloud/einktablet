@@ -11,17 +11,26 @@ const LRM = "\u200e", RLM = "\u200f";
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const onlyMarks = (t) => !/[\p{L}\p{N}]/u.test(t);
 
+const BREAKS = /^[.,:;!?()\[\]{}"'\-–—]+$/;
 /** Each word's way, "R" or "L": by its letters; a number goes with the letters before it; marks
- *  alone go with both neighbours when they agree, else with the line. */
+ *  alone go with both neighbours when they agree, else with the line. In an English line a dash or
+ *  a stop between two Hebrew phrases takes the writer back to English order (טפח - ע"ש: the first
+ *  stands left of the second), except inside a Hebrew phrase in quotes or brackets. */
 function wordWays(words, dir) {
-  let last = dir;
+  let last = dir, open = "";
   const c = words.map((t) => {
     if (hasHebrew(t)) return (last = "R");
     if (hasLatin(t)) return (last = "L");
     return onlyMarks(t) ? "N" : last;
   });
+  const inside = words.map((t, i) => { // is a Hebrew phrase's quote or bracket still open after this word?
+    if (c[i] === "L") { open = ""; return false; }
+    if (c[i] === "R") { const m = t.match(/^[^\p{L}\p{N}]*/u)[0], e = t.match(/[^\p{L}\p{N}]*$/u)[0]; if (/["(\[]/.test(m)) open = m.match(/["(\[]/)[0]; if (open && e.includes({ '"': '"', "(": ")", "[": "]" }[open])) open = ""; }
+    return !!open;
+  });
   return c.map((w, i) => {
     if (w !== "N") return w;
+    if (dir === "L" && BREAKS.test(words[i]) && !inside[i]) return "L";
     let a = dir, b = dir;
     for (let j = i - 1; j >= 0; j--) if (c[j] !== "N") { a = c[j]; break; }
     for (let j = i + 1; j < c.length; j++) if (c[j] !== "N") { b = c[j]; break; }
@@ -36,7 +45,55 @@ function wayRuns(words, dir) {
 }
 /** Marks on the line's own side of a phrase in the other language ("ברכות" then ":" to its right in
  *  an English line) are a word of their own, but stand right up against it. */
-function isGlued(words, ways, i) { return i > 0 && onlyMarks(words[i]) && ways[i] !== ways[i - 1] && !/^[(\[–—\-־&=+]/.test(words[i]); }
+function isGlued(words, ways, i) { return i > 0 && onlyMarks(words[i]) && ways[i] !== ways[i - 1] && !/^[(\[–—\-־&=+]/.test(words[i]) && !isOpener(words, ways, i); }
+/** An opening bracket or quote on the line's own side of a phrase: the phrase stands right up against it. */
+function isOpener(words, ways, i) { return /^["(\[{]+$/.test(words[i] || "") && i + 1 < words.length && ways[i + 1] !== ways[i] && !(i && ways[i - 1] !== ways[i] && !/[(\[{]/.test(words[i])); }
+/** Is there a space before word i? */
+const isSpaced = (words, ways, i) => i > 0 && !isGlued(words, ways, i) && !isOpener(words, ways, i - 1);
+
+const DAF = /^(?:[א-ט]|ט[וז]|[יכלמנסעפצ][א-ט]?|ק(?:[א-ט]|ט[וז]|[יכלמנסעפצ][א-ט]?)?)$/;
+const TRACTATE = /^[(\["]*[בדוהל]?(?:דף|ברכות|שבת|ע[י]?רובין|פסחים|שקלים|יומא|סוכה|ביצה|ר"ה|ראש|תענית|מגילה|מו"ק|מ"ק|חגיגה|יבמות|כתובות|נדרים|נזיר|סוטה|גיטין|קידושין|קדושין|ב"ק|ב"מ|ב"ב|קמא|מציעא|בתרא|סנהדרין|מכות|שבועות|ע"ז|הוריות|זבחים|מנחות|חולין|בכורות|ערכין|תמורה|כריתות|מעילה|נדה)$/;
+/** ו. and ו: after דף or a tractate's name: the dots are part of the page number and stand left of it. */
+function isDaf(core, before) { const c = core.replace(/["'(\[]/g, ""); return DAF.test(c) && (TRACTATE.test(before || "") || (c.length === 1 && !before)); }
+/** Marks at the two ends of a phrase in the other language belong to the line around it, as the writer
+ *  puts them: in "he is פטור. [so" the stop stands right of the word. They become words of their
+ *  own there. (Quotes stay on the phrase: they look the same either way.) */
+function splitMarks(words, dir) {
+  const texts = words.map((w) => w.t), ways = wordWays(texts, dir), cut = new Map();
+  for (const run of wayRuns(texts, dir)) {
+    if (run.way === dir) continue;
+    const a = run.from, b = run.to - 1, whole = texts.slice(a, b + 1).join(" "); if (onlyMarks(whole)) continue;
+    if (dir === "R") { const next = ways.slice(run.to).find((w, k) => !onlyMarks(texts[run.to + k])); if (next === "L") continue; }
+    let head = texts[a].match(/^["(\[{]*/)[0], tail = texts[b].match(/[.,:;!?)\]}"]*$/)[0], core = texts[b].slice(0, texts[b].length - tail.length);
+    if (run.way === "R" && /^[.:]/.test(tail) && isDaf(core, b > a ? texts[b - 1] : "")) { core += tail[0]; tail = tail.slice(1); }
+    if (run.way === "L" && /^\.(?!\.)/.test(tail) && /^(?:[A-Za-z]|bec|etc|vs|mr|mrs|dr|e\.g|i\.e)$/i.test(core.replace(/^["(\[]+/, ""))) tail = tail.slice(1);
+    const mid = whole.slice(head.length, whole.length - tail.length), quoted = head.includes('"') && tail.includes('"') && !mid.replace(/(\p{L})"(?=\p{L})/gu, "$1").includes('"');
+    // What must stay on the words: a lone quote, and a bracket whose other half stands inside.
+    const n = (s, c) => s.split(c).length - 1, inner = (o, c) => n(mid, o) - n(mid, c);
+    if (!quoted) { head = head.split('"')[0]; tail = tail.slice(tail.lastIndexOf('"') + 1); }
+    for (const [o, c] of [["(", ")"], ["[", "]"]]) { if (inner(o, c) > 0 && tail.includes(c)) tail = tail.slice(tail.indexOf(c) + 1); if (inner(o, c) < 0 && head.includes(o)) head = head.slice(0, head.indexOf(o)); }
+    if (/^"*$/.test(head) && /^"*$/.test(tail)) continue;
+    if (head) cut.set(a, { head });
+    if (tail) cut.set(b, { ...(cut.get(b) || {}), tail });
+  }
+  if (!cut.size) return words;
+  return words.flatMap((w, i) => {
+    const { head = "", tail = "" } = cut.get(i) || {}; if (!head && !tail) return [w];
+    const bare = (x) => { if (head && x.startsWith(head)) x = x.slice(head.length); if (tail && x.endsWith(tail)) x = x.slice(0, -tail.length); return x; }, t = bare(w.t);
+    const own = { ...w, t, ...(w.a ? { a: uniq(w.a.map(bare)).filter((x) => x && x !== t) } : {}) }, mark = (m) => ({ t: m, s: w.s, ...(w.ok ? { ok: 1 } : {}) });
+    return [...(head ? [mark(head)] : []), own, ...(tail ? [mark(tail)] : [])];
+  });
+}
+/** Such marks back on their words (before a line's direction is changed). */
+function joinMarks(words, dir) {
+  const texts = words.map((w) => w.t), ways = wordWays(texts, dir), out = []; let lead = "";
+  words.forEach((w, i) => {
+    if (isOpener(texts, ways, i)) { lead += w.t; return; }
+    if (isGlued(texts, ways, i) && out.length && !lead) { const p = out.at(-1); out[out.length - 1] = { ...p, t: p.t + w.t, ...(p.a ? { a: p.a.map((x) => x + w.t) } : {}) }; return; }
+    out.push(lead ? { ...w, t: lead + w.t, ...(w.a ? { a: w.a.map((x) => lead + x) } : {}) } : w); lead = "";
+  });
+  return out;
+}
 /** The words' numbers as they stand on the page, from right to left (the order of the word pictures). */
 function placeOrder(words, dir) {
   const runs = wayRuns(words, dir), out = [];
@@ -53,9 +110,9 @@ function lineString(words, dir) {
   let out = "";
   for (const r of wayRuns(words, dir)) {
     const part = words.slice(r.from, r.to).join(" ");
-    const glued = isGlued(words, ways, r.from);
-    if (r.from) out += glued ? (dir === "L" ? LRM : RLM) : " ";
-    const m = r.way === dir ? "" : r.way === "R" ? RLM : LRM, edge = /[\p{L}\p{N}]/u;
+    if (r.from) out += isSpaced(words, ways, r.from) ? " " : dir === "L" ? LRM : RLM;
+    const alone = r.way === dir && onlyMarks(part) && r.from && r.to < words.length; // a dash between two phrases of the other language keeps the line's way
+    const m = alone ? (dir === "L" ? LRM : RLM) : r.way === dir ? "" : r.way === "R" ? RLM : LRM, edge = /[\p{L}\p{N}]/u;
     out += (m && !edge.test(part[0]) ? m : "") + part + (m && !edge.test(part.at(-1)) ? m : "");
   }
   return out;
@@ -112,10 +169,33 @@ function parseReadings(text) {
     .filter((r) => r && r.length <= 40 && r.split(/\s+/).length <= 3));
 }
 
+/** Other readings for the word `t`, fit to be offered: each with the word's own marks around it, no
+ *  repeats, nothing of a quite different length. */
+function tidyChoices(t, list) {
+  const own = wordParts(t), seen = new Set([own.core]), size = [...own.core].length, out = [];
+  if (onlyMarks(own.core)) return out;
+  for (const x of list) {
+    const c = wordParts(x.replace(/\s+/g, " ").trim()).core;
+    if (!c || onlyMarks(c) || seen.has(c) || c.split(" ").length > 2 || Math.abs([...c].length - size) > Math.max(2, Math.ceil(size / 2))) continue;
+    seen.add(c); out.push(own.pre + c + own.post);
+  }
+  return out;
+}
+/** The finished rows of an answer with choices for many words: [{n: line, i: word, wrong, list}]. */
+function parseChoices(text, done) {
+  const rows = text.split("\n"), out = []; if (!done) rows.pop();
+  for (const row of rows) {
+    const m = row.replace(INVISIBLE, "").match(/^[\s*`>#-]*(\d{1,3})\.(\d{1,3})\s*(!?)\s*[:)]?\s+(.*)$/); if (!m) continue;
+    const list = m[4].replace(/[`*⟦⟧]/g, "").replace(/[\u201c\u201d\u201e\u05f4]/g, '"').replace(/[\u2018\u2019\u05f3]/g, "'").split("|").map((x) => x.trim()).filter(Boolean);
+    if (list.length) out.push({ n: +m[1], i: +m[2], wrong: !!m[3], list });
+  }
+  return out;
+}
+
 // ---------- Corrections ----------
 /** A word without the marks around it (an abbreviation's own ' and " stay): {pre, core, post}. */
 function wordParts(t) {
-  const m = String(t).match(/^([.,:;!?()\[\]\-–]*)(.*?)([.,:;!?()\[\]\-–]*)$/s);
+  const m = String(t).match(/^([.,:;!?()\[\]\-–"]*)(.*?)([.,:;!?()\[\]\-–"]*)$/s);
   return m[2] ? { pre: m[1], core: m[2], post: m[3] } : { pre: "", core: String(t), post: "" };
 }
 /** What this writer corrected this same reading to before, most often first, with this word's own marks. */
@@ -137,6 +217,23 @@ function learnFix(fixes, from, to, now) {
 /** The newest `max` corrections as [from, to]. */
 function recentFixes(fixes, max) {
   return Object.entries(fixes || {}).flatMap(([from, l]) => l.map((f) => [from, f.to, f.at])).sort((a, b) => b[2] - a[2]).slice(0, max).map(([a, b]) => [a, b]);
+}
+
+/** Which letters were mistaken for which in this hand, from all its corrections, most often first:
+ *  [[what was read, what it was, times]] ("" where a letter was missed, or read where there is none). */
+function confusions(fixes, max = 14) {
+  const count = new Map();
+  for (const [from, list] of Object.entries(fixes || {})) for (const f of list) {
+    const a = [...from], b = [...f.to], D = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i && j ? 0 : i + j)));
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) D[i][j] = Math.min(D[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), D[i - 1][j] + 1, D[i][j - 1] + 1);
+    if (D[a.length][b.length] > Math.max(1, Math.max(a.length, b.length) / 2)) continue; // another word altogether
+    for (let i = a.length, j = b.length; i || j; ) {
+      let x = "", y = "";
+      if (i && j && D[i][j] === D[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)) { x = a[--i]; y = b[--j]; } else if (i && D[i][j] === D[i - 1][j] + 1) x = a[--i]; else y = b[--j];
+      if (x !== y) count.set(x + "\t" + y, (count.get(x + "\t" + y) || 0) + f.n);
+    }
+  }
+  return [...count].sort((p, q) => q[1] - p[1]).slice(0, max).map(([k, n]) => [...k.split("\t"), n]);
 }
 
 // ---------- Editing ----------
@@ -165,6 +262,14 @@ function retype(words, text) {
 
 // ---------- The finished document ----------
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
+/** The paragraph that holds a line's text, standing by itself in it; of several, the one nearest to
+ *  where the line belongs (`where`: 0 the document's start, 1 its end). Returns its number, or -1. */
+function findPara(paras, text, where) {
+  const letter = /[\p{L}\p{N}]/u, whole = (p) => { for (let k = p.indexOf(text); k >= 0; k = p.indexOf(text, k + 1)) if (!(letter.test(p[k - 1] || "") && letter.test(text[0])) && !(letter.test(p[k + text.length] || "") && letter.test(text.at(-1)))) return true; return false; };
+  if (!text) return -1;
+  const far = (i) => Math.abs(i - where * Math.max(0, paras.length - 1)), pick = (ok) => paras.reduce((a, p, i) => (ok(p.text) && (a < 0 || far(i) < far(a)) ? i : a), -1);
+  const same = pick((t) => t === text); return same >= 0 ? same : pick(whole);
+}
 /**
  * A page's paragraphs [{text, dir}]: one for each written line, or (flow) its lines joined, a new
  * paragraph starting where the handwriting shows one: a bigger space above, a line that starts
@@ -196,8 +301,8 @@ function wordFile(title, paras) {
   const x = (s) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const run = (t, way, bold) => `<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>${bold ? "<w:b/><w:bCs/>" : ""}<w:sz w:val="${bold ? 32 : 26}"/><w:szCs w:val="${bold ? 32 : 26}"/>${way === "R" ? "<w:rtl/>" : ""}</w:rPr><w:t xml:space="preserve">${x(t)}</w:t></w:r>`;
   const para = (text, dir, bold) => {
-    const words = stringWords(text, dir), ways = wordWays(words, dir);
-    const runs = wayRuns(words, dir).map((r) => (r.from && !isGlued(words, ways, r.from) ? run(" ", dir, bold) : "") + run(words.slice(r.from, r.to).join(" "), r.way, bold)).join("");
+    const words = splitMarks(stringWords(text, dir).map((t) => ({ t })), dir).map((w) => w.t), ways = wordWays(words, dir);
+    const runs = wayRuns(words, dir).map((r) => (isSpaced(words, ways, r.from) ? run(" ", dir, bold) : "") + run(words.slice(r.from, r.to).join(" "), r.way, bold)).join("");
     return `<w:p><w:pPr>${dir === "R" ? "<w:bidi/>" : ""}<w:spacing w:after="120"/></w:pPr>${runs}</w:p>`;
   };
   const body = (title ? para(title, mainWay(title), true) : "") + paras.map((p) => para(p.text, p.dir, false)).join("");
