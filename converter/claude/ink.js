@@ -6,7 +6,7 @@
 function toCanvas(src, maxEdge) {
   const scale = Math.min(1, maxEdge / Math.max(src.width, src.height));
   const c = document.createElement("canvas");
-  c.width = Math.round(src.width * scale); c.height = Math.round(src.height * scale);
+  c.width = Math.max(1, Math.round(src.width * scale)); c.height = Math.max(1, Math.round(src.height * scale));
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(src, 0, 0, c.width, c.height);
@@ -218,18 +218,31 @@ function frameIsPaper(src) {
 }
 /** The lines of writing, found only where the writing is (see writingArea), as 0–1000 boxes of the whole picture. */
 function findLinesInWriting(src) {
-  const a = writingArea(src);
-  if (!a) return findLines(src);
-  const c = document.createElement("canvas"); c.width = Math.round(a.w); c.height = Math.round(a.h);
-  c.getContext("2d").drawImage(src, a.x, a.y, a.w, a.h, 0, 0, c.width, c.height);
-  const lines = findLines(c), whole = !lines || frameIsPaper(src) ? findLines(src) : null;
+  const a = writingArea(src), whole = findLines(src);
+  if (!a) return whole;
+  const linesIn = ({ x, y, w, h }) => {
+    const c = document.createElement("canvas"); c.width = Math.round(w); c.height = Math.round(h);
+    c.getContext("2d").drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
+    return findLines(c)?.map((l) => ({ ...l,
+      top: ((y + (l.top / 1000) * h) / src.height) * 1000, bottom: ((y + (l.bottom / 1000) * h) / src.height) * 1000,
+      left: ((x + (l.left / 1000) * w) / src.width) * 1000, right: ((x + (l.right / 1000) * w) / src.width) * 1000 }));
+  };
+  const lines = linesIn(a), clean = frameIsPaper(src);
   // A clean picture with paper right up to its edges (a scan, a drawing app) needs no cutting; there
   // the cut can take a gap between lines for the paper. The whole picture, when it shows far more.
-  if (!lines || (whole && whole.length >= lines.length * 2)) return whole;
-  return lines.map((l) => ({ ...l,
-    top: ((a.y + (l.top / 1000) * a.h) / src.height) * 1000, bottom: ((a.y + (l.bottom / 1000) * a.h) / src.height) * 1000,
-    left: ((a.x + (l.left / 1000) * a.w) / src.width) * 1000, right: ((a.x + (l.right / 1000) * a.w) / src.width) * 1000 }));
+  if (!lines || !whole) return lines || whole;
+  if (clean && whole.length >= lines.length * 2) return whole;
+  // The cut must never leave out writing: rows full of close writing on ruled paper can look as rough as a table, and the
+  // paper then seems to end there. What the whole picture shows above and below the cut, within the page's sides, is looked at.
+  const l = (a.x / src.width) * 1000, r = ((a.x + a.w) / src.width) * 1000, t = (a.y / src.height) * 1000, b = ((a.y + a.h) / src.height) * 1000;
+  const lost = whole.filter((x) => { const mid = (x.top + x.bottom) / 2; return (mid < t || mid > b) && written(src, { ...x, left: Math.max(l, x.left), right: Math.min(r, x.right) }); });
+  if (!lost.length) return lines;
+  if (clean) return whole;
+  const pad = src.height * 0.02, from = Math.max(0, Math.min(a.y, ...lost.map((x) => (x.top / 1000) * src.height - pad))), to = Math.min(src.height, Math.max(a.y + a.h, ...lost.map((x) => (x.bottom / 1000) * src.height + pad)));
+  return linesIn({ ...a, y: from, h: to - from }) || whole;
 }
+/** Whether there is writing in this box: more than a stroke, a smudge or the page's edge. */
+function written(page, box) { const pen = box.right > box.left && penInk(page, box); return !!pen && pen.runs.reduce((n, [a, b]) => n + b - a, 0) >= 150; }
 
 /**
  * The lines of writing on a (level) page, top to bottom, as 0–1000 boxes; null
@@ -670,6 +683,20 @@ function lookApart(a, b) {
     p = q; L = M;
   }
   return p[m] / (L[m] || 1);
+}
+/** Writing on the page that stands outside all of its `lines` ([{box, words}]), as lines of their own: [{box, at: how many of `lines` come before it}]. */
+function strayLines(page, lines) {
+  const out = [];
+  for (const f of findLinesInWriting(page) || []) {
+    const mid = (f.top + f.bottom) / 2; // one holds the middle of the other: the same line (its box may take in half of the next one)
+    if (lines.some(({ box: b }) => b && ((b.top <= mid && b.bottom >= mid) || (f.top <= (b.top + b.bottom) / 2 && f.bottom >= (b.top + b.bottom) / 2)))) continue;
+    if (!written(page, f)) continue;
+    let at = 0; lines.forEach(({ box: b }, i) => { if (b && (b.top + b.bottom) / 2 < mid) at = i + 1; });
+    out.push({ box: trimLine(page, f), at });
+  }
+  // Lines that were read but whose place on the page isn't known: the first ones found there are those.
+  const known = new Map(); for (const { at } of out) if (!known.has(at)) { let n = 0; while (lines[at + n] && !lines[at + n].box) n++; known.set(at, lines.slice(at, at + n).filter((l) => l.words?.length).length); }
+  return out.filter(({ at }) => { const n = known.get(at); if (n) known.set(at, n - 1); return !n; });
 }
 /** A line's box cut to its writing from left to right (the page's edge or the table beside it isn't writing). */
 function trimLine(page, box) {

@@ -125,6 +125,7 @@ const RULES = {
   exact: `Write exactly what the pen wrote, letter by letter, in the writer's own spelling, grammar and shorthand. Do not correct, complete, expand, translate or smooth anything, and never put in a word because the sentence seems to call for it. If the strokes give a word that is odd or misspelled, write that.
 Use the rest of the writing to learn how this writer forms each letter, and to tell apart letters that look alike in this hand; where the strokes and the sense disagree, the strokes win.
 Never guess. Don't write the word you expect there, the wording you remember of a text that is quoted or discussed (Gemara, Rashi, Tosafos, a verse), or the rest of a familiar phrase. Check every word against the ink before you write it down: does it have as many letters as are there, a tall letter (ל) just where a stroke rises, a long one (ן ך ף ץ ק) just where a stroke goes below the line? Does the line have as many words as you give it? A word with letters the ink doesn't show is wrong, however well it suits the sentence.
+The sense can't tell you which of two opposite words was written: חייב or פטור, אסור or מותר, יחיד or רבים, רבה or רבא, גוף or כח fit the same sentence equally well, and these notes often say the one you don't expect, or raise it only to ask about it. Read each of them by its letters, and leave a sentence that seems to say the wrong thing exactly as it is.
 Knowing the subject, and that most words are real ones, only helps to choose between readings that fit the strokes equally well. Where you are not sure, give the reading that fits the strokes best and mark it as unsure (below). An honest doubt is useful to the writer; a made-up word is not.`,
   marks: `Copy every mark that was written, where it was written: " ' ( ) [ ] { } . , : ; ! ? • - – = + and numbers. Add none that wasn't. They are small and easily missed, so when you have a line's words, look along the line once more just for its marks, first of all at its two ends:
 - A dot, dash or number that stands before the first word comes first in the row, by itself. Write a thick dot as •
@@ -154,6 +155,7 @@ function linesPrompt({ lang, items, sheets, overview, learned, ruler, kept, firs
     : `The page mixes English and Hebrew handwriting (Hebrew usually cursive), often Torah study notes: English sentences with Hebrew or Aramaic words and phrases in them. Use only English letters, Hebrew letters, numbers and marks. Write each word in the alphabet it is written in; never translate or transliterate. A word in the middle of an English line that makes no English word is very likely Hebrew.
 For each line say which way it was written: L for a line written left to right, R for one written right to left. An English sentence that quotes Hebrew is L, even when most of its words are Hebrew: a line that starts at the left with an English word is L. R is for a line that begins at the right edge with Hebrew.
 Write the words in the order they are read. In an L line, a Hebrew phrase of several words is read from its right end: write its rightmost word first. In an R line, an English phrase is read from its left end, and a word that stands alone at the right edge, before a wide gap, comes first.
+Read every Hebrew word on its own, letter by letter from its right end, as if the English around it weren't there. The English tells you nothing about which Hebrew word it is.
 Attach each mark to the word it belongs to: דף ו: and "כיצד" and [עיין תוס'].`;
   return `Read this handwriting for the person who wrote it. They need to know what the page says, not what it should say.
 
@@ -218,6 +220,36 @@ ${CHOICE_RULES(lang)}
 Answer with one row for each of the ${count} cells, in order, and nothing else: its number, then the six words with | between them. For example:
 1 ${lang === "he" ? "אחר|אחד|אחז|אתר|אמר|אחת" : "then|than|them|thin|when|this"}
 2! ${lang === "he" ? "כתב|כתבו|כתר|כתוב|כתם|כתבי" : "אמר|אחר|אמד|אמרו|אסר|אומר"}`;
+}
+
+/** Words that take each other's place in a sentence without anyone noticing. */
+const OPPOSITES = [["חייב", "פטור"], ["חיוב", "פטור"], ["חייבים", "פטורים"], ["אסור", "מותר"], ["איסור", "היתר"], ["כשר", "פסול"], ["טמא", "טהור"], ["יחיד", "רבים"], ["רבה", "רבא"], ["גוף", "כח"], ["גופו", "כחו"], ["תם", "מועד"], ["מזיק", "ניזק"], ["רש\"י", "תוס'"], ["קולא", "חומרא"], ["לקולא", "לחומרא"], ["זכות", "חובה"], ["שוגג", "מזיד"], ["לכתחילה", "בדיעבד"], ["דאורייתא", "דרבנן"]];
+/** The opposite of a word, also with one small letter before it (היחיד, ופטור). */
+function oppositesOf(t) {
+  const of = (x) => OPPOSITES.flatMap(([a, b]) => (a === x ? [b] : b === x ? [a] : []));
+  return [...of(t), ...(/^[ובדהכלמש]/.test(t) ? of(t.slice(1)).map((x) => t[0] + x) : [])];
+}
+const letterOf = (i) => "ABCDEF"[i];
+/** Which of a few words each cell shows. cells: [{n, opts: [text]}]. */
+function inkPrompt({ lang, cells, sheets, hand, mixed }) {
+  return `Which word is in the ink? The numbered cells are single words cut out of one writer's handwritten notes and mixed up on purpose. The pictures, in order:
+- ${sheets > 1 ? `(${sheets} pictures) ` : ""}the words, each in its own cell with our blue number in the corner. Read the black ink; anything pale beside it belongs to other words.${hand ? `\n- ${HAND}.` : ""}
+
+For each cell a few words are given below, A, B and so on. Say which of them is written there. Go letter by letter from the right: how many letters there are, which rise above the others (ל), which go below the line (ן ך ף ץ ק), which are open, closed or joined, and how this writer makes that letter in other words. Only the ink counts. The words given for a cell are often opposites, or would suit the same sentence, so don't think about which is the likelier or the better word.
+${LETTERS[lang]}${mixed ? "\n" + mixed : ""}
+
+${cells.map((c) => `${c.n} ${c.opts.map((t, i) => `${letterOf(i)}: ${t}`).join("   ")}`).join("\n")}
+
+Answer with one row for each of the ${cells.length} cells and nothing else: its number, then the letter of the word whose letters are in the ink. Put ! after the letter only when every letter of that word is plainly there. If none of the words has the letters the ink shows, or it can't be told, write - instead. For example:
+1 B!
+2 -
+3 A`;
+}
+/** The rows of that answer: Map(n -> {i: which word, from 0, or -1 for none, sure}). */
+function parseInk(text) {
+  const out = new Map();
+  for (const row of text.split("\n")) { const m = row.replace(INVISIBLE, "").match(/^[\s*`>#]*(\d{1,3})\s*[:.)]?\s*(?:([A-F])(?![A-Za-z])|[-–—])\s*(!?)/); if (m) out.set(+m[1], { i: m[2] ? "ABCDEF".indexOf(m[2]) : -1, sure: !!m[2] && !!m[3] }); }
+  return out;
 }
 
 // ---------- Asking ----------
@@ -343,6 +375,19 @@ async function readChoices(page, lines, { lang, writer, onWord, onPart = () => {
       const r = await ask(choicesPrompt({ lang, count: cells.length, sheets: sheets.length, hand: !!hand.picture, mixed: hand.mixed }), [...sheets, hand.picture].filter(Boolean), { signal, onText: ({ text }) => take(text, false) });
       take(r.text, !r.truncated); onPart();
     } catch (e) { if (e?.text) take(e.text, false); throw e; }
+  }, 2);
+}
+/** Words that say one thing in their sentence and another by their ink alone: which is it? Each is shown again by itself,
+ *  with the few words it can be. items: [{line, box, opts: [text], ...}]. onWord(item, {t: the word, or null for none of them, sure}). */
+async function readInk(page, items, { lang, writer, lines, onWord, signal }) {
+  const { pictures } = await claudeSample(), hand = pictures > 1 && items.length ? await handOf(page, lines, writer, lang) : {};
+  for (let k = 0; k < items.length; k += 70) await inTurn(async () => {
+    if (signal?.aborted) throw { code: "cancelled" };
+    let seed = items.length + k; const dice = () => (seed = (seed * 1103515245 + 12345) % 2147483648), mix = (a) => a.map((x) => [dice(), x]).sort((x, y) => x[0] - y[0]).map(([, x]) => x);
+    const cells = mix(items.slice(k, k + 70)).map((x, i) => ({ item: x, line: x.line, box: x.box, t: x.opts[0], opts: mix(x.opts), n: i + 1 }));
+    const sheets = wordSheets(page, cells, Math.max(1, Math.min(3, pictures - !!hand.picture)));
+    const r = await ask(inkPrompt({ lang, cells, sheets: sheets.length, hand: !!hand.picture, mixed: hand.mixed }), [...sheets, hand.picture].filter(Boolean), { signal }), said = parseInk(r.text);
+    for (const c of cells) { const s = said.get(c.n); if (s && s.i < c.opts.length) onWord(c.item, { t: c.opts[s.i] ?? null, sure: s.sure }); }
   }, 2);
 }
 

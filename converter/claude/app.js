@@ -77,7 +77,7 @@ async function setPicture(page, canvas, lang) {
   // From here on all at once: what is on the screen always belongs to the lines there are.
   page.noLines = !found?.length;
   page.lines = (found || []).map((box) => ({ id: newId("l"), box: trimLine(level, box), dir: lang === "mix" ? "L" : "R", words: [], st: "wait" }));
-  page.asset = null; page.status = "waiting"; page.err = ""; page.v = 2; page.w = level.width; page.h = level.height;
+  page.asset = null; page.status = "waiting"; page.err = ""; page.v = 2; page.all = 1; page.w = level.width; page.h = level.height;
   canvases.set(page.id, Promise.resolve(level));
   if (state.sel?.page === page) closePanel();
   renderPage(page);
@@ -166,7 +166,7 @@ async function readPage(doc, page, only, signal, halt) {
     await once();
     if (waiting().length) await once(); // lines the answer left out: asked once more, not again and again
     for (const l of waiting()) { l.st = "missed"; if (l.old) { l.words = l.old; l.st = "done"; delete l.old; } }
-    page.status = "done"; if (page.noLines && page.lines.length) page.noLines = false;
+    page.status = "done"; page.ask = 1; if (page.noLines && page.lines.length) page.noLines = false;
     if (doc.final && !only && doc.flow) await study(page);
     const f = doc.final;
     if (f && !only) { if (f.pages?.includes(page.id)) f.behind = true; else { f.paras.push(...paragraphs([page.lines], doc.flow)); (f.pages ||= []).push(page.id); } store.save(doc); } // a page added after the document was edited goes at its end
@@ -191,6 +191,9 @@ async function readLineAgain(page, line) {
 // ---------- Five choices for every word ----------
 // Once a page's text is there, Claude goes over its Hebrew words and every word it wasn't sure of again,
 // quietly, and writes down what else each could be. Any other word gets its choices when it is clicked.
+// On an English and Hebrew page this also settles what the word is. There Claude tends to read a Hebrew word by the English
+// around it, and to write the one the sentence seems to want, even its opposite. So where a word says something else when it
+// is read by itself, Claude is asked once more, by the ink alone, which of the two it is, and the ink wins.
 const choosing = new Map(); // page id -> its AbortController
 let choicesOff = false; // the plan's limit was reached, or the connection broke: not again by itself
 const INK_ROUND = 3, INK_CLOSE = 4; // w.k: where a word's choices are from (1 and 2: from before they were read from the ink alone)
@@ -210,30 +213,80 @@ async function getChoices(page, first) {
   while (choiceList.length && !choicesOff) await pageChoices(choiceList.shift());
   choiceRun = false; choiceList = [];
 }
+/** What a Hebrew word may be when its sentence and its ink say different things: what was read first, then what the ink looked
+ *  like by itself, then the opposites that would suit the sentence as well. Null when they agree. */
+function inDoubt(w, list) {
+  const own = wordParts(w.t).core; if (!list.length || !hasHebrew(w.t) || isStarred(w.t) || [...own].length < 2 || sameWord(own, list[0])) return null;
+  const opts = []; for (const t of [own, ...list.slice(0, 3).map((x) => wordParts(x).core), ...oppositesOf(own)]) if (hasHebrew(t) && !opts.some((x) => sameWord(x, t))) opts.push(t);
+  return opts.length > 1 ? opts.slice(0, 6) : null;
+}
+/** What the ink says a word is (t: null when it is none of the words it could be). It is changed only when that is plain, and
+ *  never when the person has settled it or is looking at it; it is always left to be checked, with what was read at first beside it. */
+function byInk(page, line, w, t, sure) {
+  const own = wordParts(w.t); delete w.q;
+  if (w.ok) return;
+  if (t && sameWord(t, own.core)) { if (sure && w.u === 2) delete w.u; return; } // (2: only this round doubted it)
+  w.u = 1; if (!t) return;
+  const now = own.pre + t + own.post;
+  if (!sure || state.sel?.word === w) { w.a = uniq([now, ...(w.a || [])]).slice(0, 7); return; }
+  const before = lineText(line); w.a = uniq([w.t, ...(w.a || [])]).filter((x) => !sameWord(x, now)).slice(0, 7); w.f = w.t; w.t = now;
+  inFinal(page, line, before);
+}
 /** The page's lines that were read, as readChoices and readWord want them. */
 const readLinesOf = (page) => page.lines.map((l, i) => ({ n: i + 1, id: l.id, box: l.box, ai: l.ai, dir: l.dir, words: l.words.map((w) => w.t), s: l.words.map((w) => w.s), sure: l.words.map((w) => !isUnsure(w)), ask: l.words.map(wantsChoices), st: l.st })).filter((l) => l.box && l.ai?.length && l.st === "done");
 async function pageChoices(page) {
   if (page.status === "reading" || pages.get(page.id) !== page) return;
-  const asked = readLinesOf(page).filter((l) => l.ask.some(Boolean));
-  if (!asked.length) return;
+  const asked = readLinesOf(page).filter((l) => l.ask.some(Boolean)), doubtful = () => page.lines.flatMap((line) => line.words.filter((w) => w.q && !w.ok && line.box).map((w) => ({ line, w })));
+  if (!asked.length && !doubtful().length) { delete page.ask; return; }
   const ctl = new AbortController(), byN = new Map(asked.map((l) => [l.n, l])); choosing.set(page.id, ctl);
   let got = 0;
   try {
     const canvas = await pageCanvas(page); if (!canvas) return;
-    renderPage(page);
-    await readChoices(canvas, asked, {
+    renderPage(page); showProgress();
+    if (asked.length) await readChoices(canvas, asked, {
       lang: langOf(page), writer: writerOf(docOf(page)), signal: ctl.signal,
       onWord: ({ n, i, list, sure }) => { // the line may have been changed meanwhile: only the very word that was asked about
         const q = byN.get(n), line = page.lines.find((l) => l.id === q.id), w = line?.words[i]; if (!w || w.t !== q.words[i] || w.k >= INK_ROUND || w.ok || ctl.signal.aborted) return;
         const beside = [-2, -1, 1, 2].some((d) => q.words[i + d] && list[0] && sameWord(q.words[i + d], list[0])) && !sameWord(w.t, list[0]); // the cut was off: that is the word next to it
-        giveChoices(w, beside ? [] : list, INK_ROUND); got++;
-        if (sure && !beside && !w.u && w.a.length && !list.some((x) => sameWord(x, w.t))) { w.u = 1; renderPageSoon(page); } // the ink clearly says something else: to be checked
+        const opts = langOf(page) === "mix" && !beside && inDoubt(w, list);
+        giveChoices(w, beside ? [] : list, INK_ROUND); got++; if (opts) w.q = opts;
+        if (sure && !beside && !w.u && w.a.length && !list.some((x) => sameWord(x, w.t))) { w.u = 2; renderPageSoon(page); } // the ink clearly says something else: to be checked
         if (state.sel?.word === w) state.sel.fresh?.();
       },
       onPart: () => store.save(page),
     });
-  } catch (e) { if (e?.code !== "cancelled") { console.warn("Choices stopped:", e?.code, e?.message ?? e); if (!["refused", "empty_completion", "image_rejected"].includes(e?.code)) choicesOff = true; } }
-  finally { choosing.delete(page.id); if (got && pages.has(page.id)) { store.save(page); tally(docOf(page)); } renderPage(page); }
+    const doubts = doubtful().map(({ line, w }) => ({ id: line.id, w, t: w.t, line: line.box, box: wordBox(canvas, line, w.s), opts: w.q })).filter((x) => x.box);
+    if (doubts.length) await readInk(canvas, doubts, {
+      lang: langOf(page), writer: writerOf(docOf(page)), lines: readLinesOf(page), signal: ctl.signal,
+      onWord: ({ id, w, t }, said) => {
+        const line = page.lines.find((l) => l.id === id); if (!line?.words.includes(w) || w.t !== t || ctl.signal.aborted) return;
+        byInk(page, line, w, said.t, said.sure); got++; renderPageSoon(page); if (state.sel?.word === w) state.sel.fresh?.();
+      },
+    });
+    delete page.ask; got++;
+  } catch (e) { if (e?.code !== "cancelled") { console.warn("Choices stopped:", e?.code, e?.message ?? e); if (["refused", "empty_completion", "image_rejected"].includes(e?.code)) delete page.ask; else choicesOff = true; } }
+  finally { choosing.delete(page.id); if (got && pages.has(page.id)) { store.save(page); tally(docOf(page)); } renderPage(page); showProgress(); }
+}
+// ---------- Lines that were never read ----------
+const strays = new Map(); // page id -> writing that stands outside all of its lines (pages read before the line finder saw them)
+async function findStrays(page) {
+  if (page.all || page.status !== "done" || page.noLines || strays.has(page.id)) return;
+  const canvas = await pageCanvas(page); if (!canvas || pages.get(page.id) !== page || page.status !== "done") return;
+  await pause(); const out = strayLines(canvas, page.lines);
+  if (out.length) { strays.set(page.id, out); renderPage(page); } else { page.all = 1; store.save(page); }
+}
+/** Read only those, and leave everything else on the page as it is. */
+async function readStrays(page) {
+  const canvas = await pageCanvas(page); if (!canvas || page.status !== "done" || !strays.has(page.id)) return;
+  choosing.get(page.id)?.abort(); closePanel(); state.undo = state.undo.filter((u) => u.page !== page); $("undo").disabled = !state.undo.length;
+  const list = strayLines(canvas, page.lines), fresh = list.map((x) => newLine(page, x.box)); strays.delete(page.id);
+  for (let k = list.length; k--;) page.lines.splice(list[k].at, 0, fresh[k]);
+  try {
+    if (fresh.length) await readPage(docOf(page), page, fresh, null);
+    page.all = 1; const f = docOf(page)?.final; if (f && fresh.some((l) => l.words.length)) { f.behind = true; store.save(docOf(page)); }
+    toast(`${fresh.length} line${fresh.length > 1 ? "s" : ""} added. Your corrections are as they were.`);
+  } catch (e) { page.lines = page.lines.filter((l) => !fresh.includes(l) || l.words.length); toast(errorText(e)); findStrays(page); }
+  store.save(page); tally(docOf(page)); renderPage(page); getChoices(page);
 }
 function notice(text, ...buttons) { $("notice").hidden = !text; $("notice").replaceChildren(el("span", { textContent: text }), ...buttons); }
 let progressNote = "";
@@ -246,6 +299,7 @@ function showProgress(note) {
     const got = lines.filter((l) => l.st !== "wait").length;
     notice(got ? `Reading: ${got} of ${lines.length} lines. You can start checking.` : "Claude is studying the handwriting. The first lines take up to a minute or so. If Claude asks to allow this page, choose Allow.", el("button", { textContent: "Stop", onclick: () => state.reading?.ctl.abort() }));
   } else if (left) notice(progressNote || "Some lines haven't been read yet.", el("button", { className: "main", textContent: "Continue reading", onclick: () => readPages(doc, all.filter((p) => p.status === "paused" || p.status === "waiting")) }));
+  else if (!progressNote && doc.lang === "mix" && all.some((p) => choosing.has(p.id))) notice("The text is here. Now each Hebrew word is being checked by its letters alone, without the sentence, so a word may still change. Those turn yellow.");
   else notice(progressNote || tierNote);
 }
 
@@ -271,9 +325,11 @@ function fillPage(s, page) {
   let head = s.querySelector("header");
   if (!head) { head = el("header"); s.append(head); }
   const say = page.status === "reading" ? (left ? `reading, ${left} line${left > 1 ? "s" : ""} to go` : "reading") : page.err || (page.status === "done" ? (unsure ? `${unsure} to check` : page.lines.length ? "nothing left to check" : "no writing was found") : "not read yet");
-  head.replaceChildren(el("h2", { textContent: state.doc.pages.length > 1 ? `Page ${n}` : "The page" }), el("span", { textContent: say + (choosing.has(page.id) ? " · getting word choices…" : "") }), el("button", { textContent: "Page options", onclick: (e) => pageMenu(page, e.currentTarget) }));
+  head.replaceChildren(el("h2", { textContent: state.doc.pages.length > 1 ? `Page ${n}` : "The page" }), el("span", { textContent: say + (choosing.has(page.id) ? (langOf(page) === "mix" ? " · checking the Hebrew letter by letter…" : " · getting word choices…") : "") }), el("button", { textContent: "Page options", onclick: (e) => pageMenu(page, e.currentTarget) }));
   const rows = new Map([...s.querySelectorAll(".line")].map((r) => [r.dataset.line, r])), widest = Math.max(1, ...page.lines.map((l) => (l.box ? l.box.right - l.box.left : 0)));
-  let after = head;
+  let more = s.querySelector(".more"); const n2 = page.status === "done" ? strays.get(page.id)?.length || 0 : 0;
+  if (!n2) more?.remove(); else { if (!more) { more = el("p", { className: "notice more" }); head.after(more); } if (more.n !== n2) { more.n = n2; more.replaceChildren(el("span", { textContent: n2 > 1 ? `${n2} lines of this page were never read.` : "One line of this page was never read." }), el("button", { className: "main", textContent: n2 > 1 ? "Read them" : "Read it", onclick: () => readStrays(page) })); } }
+  let after = n2 ? more : head;
   page.lines.forEach((line, i) => {
     const key = JSON.stringify([line.st, line.dir, line.words.map((w) => (isUnsure(w) ? [w.t] : w.t)), i]);
     let r = rows.get(line.id); rows.delete(line.id);
@@ -378,13 +434,17 @@ function undo() {
 $("undo").onclick = undo;
 /** After a line's words changed: save, show, and carry the change into a document that was edited by hand. */
 function lineChanged(page, line, before) {
-  const doc = docOf(page), f = doc?.final; if (!doc) return;
-  if (f) {
-    const now = lineText(line), p = f.paras[findPara(f.paras, before, placeIn(doc, line))];
-    if (now !== before) { if (p) p.text = p.text.replace(before, () => now).replace(/ {2,}/g, " "); else f.behind = true; store.save(doc); }
-  }
+  const doc = docOf(page); if (!doc) return;
+  inFinal(page, line, before);
   line.st = line.words.length ? "done" : "empty";
   store.save(page); tally(doc); renderPage(page); keepLine(page, line).catch(console.warn);
+}
+/** A changed line in the document as it was edited. */
+function inFinal(page, line, before) {
+  const doc = docOf(page), f = doc?.final, now = lineText(line); if (!f || now === before) return;
+  const p = f.paras[findPara(f.paras, before, placeIn(doc, line))];
+  if (p) p.text = p.text.replace(before, () => now).replace(/ {2,}/g, " "); else f.behind = true;
+  store.save(doc);
 }
 /** How far down its document a line stands: 0 the start, 1 the end. */
 function placeIn(doc, line) { const all = docPages(doc).flatMap((p) => p.lines); return Math.max(0, all.findIndex((l) => l.id === line.id)) / Math.max(1, all.length - 1); }
@@ -393,6 +453,7 @@ function setWord(page, line, i, text) {
   const w = line.words[i], now = text.replace(INVISIBLE, "").split(/\s+/).filter(Boolean), after = line.words.length - i - 1;
   if (now.length === 1 && now[0] === w.t) {
     if (isUnsure(w)) { keepUndo(page); w.ok = 1; lineChanged(page, line, lineText(line)); keepSample(page, line, w.s, w.t, w.t).catch(console.warn); }
+    else if (!w.ok) { w.ok = 1; store.save(page); } // looked at and left: nothing changes it any more
     return i + 1;
   }
   keepUndo(page);
@@ -440,7 +501,7 @@ async function keepLine(page, line) {
  *  and (alike) what other words on the page say whose ink looks like this one's. */
 function choicesFor(w, alike = []) {
   const past = pastFixes(writerOf(state.doc)?.fixes, w.t).slice(0, 2), readings = (w.k && w.k < INK_ROUND ? (w.c ? w.a.slice(0, 1) : []) : w.a || []).filter((x) => x && x !== w.t && !onlyMarks(x) && !isStarred(x));
-  const said = readings.map((t) => ({ t })), all = [...said.slice(0, 1), ...past.map((t) => ({ t, past: true })), ...said.slice(1, 3), ...alike.map((t) => ({ t, alike: true })), ...said.slice(3)], seen = new Set([w.t]);
+  const said = readings.map((t) => ({ t, first: t === w.f })), all = [...said.slice(0, 1), ...past.map((t) => ({ t, past: true })), ...said.slice(1, 3), ...alike.map((t) => ({ t, alike: true })), ...said.slice(3)], seen = new Set([w.t]);
   return all.filter((o) => !seen.has(o.t) && seen.add(o.t)).slice(0, 5);
 }
 
@@ -470,7 +531,7 @@ function openWord(page, line, i, { review = false } = {}) {
   let busy = false;
   const draw = () => {
     const list = choicesFor(w, lookAlikes(page.lines, line, w)); sel.choices = list.map((o) => o.t);
-    opts.replaceChildren(...list.map((o) => { const b = el("button", { type: "button", onclick: () => take(o.t) }, el("bdi", { textContent: o.t }), o.past || o.alike ? el("small", { textContent: o.past ? "your correction" : "looks like one on this page" }) : null); b.dataset.t = o.t; return b; }),
+    opts.replaceChildren(...list.map((o) => { const b = el("button", { type: "button", onclick: () => take(o.t) }, el("bdi", { textContent: o.t }), o.past || o.alike || o.first ? el("small", { textContent: o.past ? "your correction" : o.first ? "what was read at first" : "looks like one on this page" }) : null); b.dataset.t = o.t; return b; }),
       ...(busy ? [el("p", { textContent: list.length ? "Getting more choices…" : "Claude is looking closely at this word…" })] : sel.err ? [el("p", { textContent: sel.err })] : list.length || w.k !== INK_CLOSE ? [] : [el("p", { textContent: "Claude sees no other reading of these strokes." })]));
     look.hidden = busy || !line.box || w.k === INK_CLOSE || onlyMarks(w.t);
   };
@@ -707,6 +768,8 @@ async function openDoc(doc) {
   $("homeView").hidden = true; $("docView").hidden = false; $("title").value = doc.title; $("checkView").replaceChildren(); docPages(doc).forEach(upgrade);
   showView("check"); renderCheck(); showProgress(); scrollTo(0, 0);
   if (doc.pages.some((id) => !pages.has(id)) || !doc.fresh) await loadPages(doc);
+  if (state.doc?.id !== doc.id) return;
+  for (const p of docPages(doc)) { if (p.ask && p.status === "done" && !state.reading) getChoices(p); await findStrays(p).catch(console.warn); if (state.doc?.id !== doc.id) return; } // a round that was cut short; writing that was passed over
 }
 /** A document's pages from the account (another device's work), when newer than here. */
 async function loadPages(doc) {
