@@ -95,6 +95,42 @@ details>*:not(summary){margin-bottom:12px}
 .paper p{margin:0 0 .25em;min-height:1.75em}
 .paper p[dir=rtl]{text-align:right}.paper p[dir=ltr]{text-align:left}
 
+.away{display:none!important}
+#edited{max-width:868px;margin-inline:auto}
+
+/* the notes and the edited notes side by side */
+#editView{--add:light-dark(#7a26b8,#d9a8ff);padding:16px max(4vw,16px) 40vh;max-width:1240px;margin:0 auto;display:grid;gap:16px}
+#editView>*{margin-inline:0}
+#editView h2{font-size:18px}
+#editSay{color:var(--soft);font-size:15px;padding-inline-start:6px}
+#askList{display:grid;gap:6px;margin-top:8px;max-width:900px}
+#askList button{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;width:100%;text-align:start;padding:8px 14px;border-inline-start:5px solid var(--hi)}
+#askList bdi{font:500 20px/1.4 "Frank Ruhl Libre","Times New Roman",serif}
+#colours{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;max-width:none}#colours .c{cursor:default}
+#both{border-top:1.5px solid var(--rule)}
+.heads,.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 clamp(18px,3vw,44px)}
+.heads{padding:10px 0 4px}.heads h2{direction:ltr;text-align:start}[dir=rtl]>.heads h2{text-align:right}
+.two p{font:400 20px/1.85 "Frank Ruhl Libre","Times New Roman",serif;padding:8px 0;overflow-wrap:anywhere}
+.two p[dir=rtl]{text-align:right}.two p[dir=ltr]{text-align:left}
+.two .new{border-inline-start:2px solid var(--margin);padding-inline-start:clamp(12px,2vw,26px)}
+.two .still{opacity:.45}
+.c{cursor:pointer;border-radius:4px;padding:1px 2px}
+.c sup{font:600 12px/1 Rubik,Arial,sans-serif;margin-inline-start:2px;unicode-bidi:isolate;vertical-align:super}
+.own .c.fix>span{text-decoration:underline 2px var(--margin);text-underline-offset:4px}
+:is(.new,#colours) .c.fix,.c.fix sup{color:var(--penInk);font-weight:500}
+:is(.new,#colours) .c.add,.c.add sup{color:var(--add);font-weight:500}
+.c.ask{background:var(--hi);color:var(--hiInk)}
+.c.mark{text-decoration:underline 2px dotted var(--soft);text-underline-offset:5px}
+.c.no sup{color:var(--soft)}
+.two .c:hover{background:light-dark(#e3ebff,#26345f)}.two .c.ask:hover{background:var(--hi)}
+.c.sel{outline:3px solid var(--margin);outline-offset:1px}.c:focus-visible{outline:3px solid light-dark(#7d97ff,#9db4ff)}
+#habitList{display:grid;gap:12px;margin-top:8px}
+#habitList li{border-inline-start:5px solid var(--rule);padding-inline-start:14px;max-width:760px}
+#habitList bdi{font-family:"Frank Ruhl Libre","Times New Roman",serif;font-size:20px}
+.nums button{min-height:32px;padding:0 8px;border:0;background:none;color:var(--penInk);font-size:14px;text-decoration:underline}
+#panel .was{font-size:15px;color:var(--soft)}#panel .was bdi{font:400 21px/1.4 "Frank Ruhl Libre","Times New Roman",serif;color:var(--ink)}
+#panel .zoom.whole canvas{height:auto;width:100%}
+
 /* the choices for a word */
 #panel{position:absolute;z-index:10;width:min(440px,calc(100vw - 16px));background:var(--sheet);border:1.5px solid var(--penInk);border-radius:12px;box-shadow:0 12px 32px #0a122b40;padding:12px;display:grid;gap:10px}
 #panel .zoom{background:var(--strip);border-radius:6px;display:flex;justify-content:center;overflow:hidden}
@@ -127,6 +163,7 @@ dialog input:disabled{opacity:.45}
 @media(max-width:600px){
   html{scroll-padding:120px 0 340px}
   .sheet{padding:var(--g) 44px 0 14px;background:linear-gradient(90deg,transparent calc(100% - 32px),var(--margin) calc(100% - 32px) calc(100% - 30px),transparent 0),repeating-linear-gradient(transparent 0 calc(var(--g) - 1.5px),var(--rule) calc(var(--g) - 1.5px) var(--g)),var(--sheet)}
+  .heads{display:none}.two{grid-template-columns:minmax(0,1fr);padding:10px 0;border-bottom:1.5px solid var(--rule)}.two p{padding:4px 0}.two .own{color:var(--soft)}.two .own::before,.two .new::before{content:"Yours";display:block;font:500 13px/1.4 Rubik,Arial,sans-serif;color:var(--soft)}.two .new::before{content:"Edited"}.two .new{border:0;padding-inline-start:0}
   .bar .row{gap:6px}.bar button{padding:0 11px}
   #panel:not(.menu){position:fixed;left:8px!important;right:8px;top:auto!important;bottom:8px;width:auto}
   .line{grid-template-columns:minmax(0,1fr) 34px}.dots{width:34px}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Handwriting converter</title>
-<meta name="claude:search" content="A tool that turns photos or PDFs of handwritten notes, in Hebrew or in English with Hebrew mixed in, into typed text using the viewer's own Claude plan. Each handwritten line is shown above its typed words; unsure words are highlighted, and clicking a word gives other readings of it. The result is edited as a document and saved as a Word file. Also: handwriting OCR, ktav reader, notes to text.">
+<meta name="claude:search" content="A tool that turns photos or PDFs of handwritten notes, in Hebrew or in English with Hebrew mixed in, into typed text using the viewer's own Claude plan. Each handwritten line is shown above its typed words; unsure words are highlighted, and clicking a word gives other readings of it. The result is edited as a document and saved as a Word file. Claude can also mend the notes (spelling, grammar, missing small words) without adding any thought or source: every change is shown beside the writer's own words with yes or no. Also: handwriting OCR, ktav reader, notes to text.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;500;700&family=Rubik:wght@400;500;600&family=Gveret+Levin&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -61,10 +61,19 @@
     <div class="row tools">
       <select id="flow" aria-label="Lines"><option value="flow">Join lines into paragraphs</option><option value="lines">Keep my line breaks</option></select>
       <button id="word" class="main">Word file</button><button id="copy">Copy</button><button id="plain">Text file</button>
-      <button id="sefer">Sefer page (Word)</button>
+      <button id="sefer">Sefer page (Word)</button><button id="edit">Edit my notes</button>
     </div>
+    <p id="edited" class="notice" hidden></p>
     <p id="behind" class="notice" hidden></p>
     <div id="page" class="paper" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="The document"></div>
+    <div id="editView" hidden>
+      <div class="row"><button id="editNext" class="main">Go through the changes</button><button id="editUse">Put it in the document</button><button id="editClose">Back</button><span id="editSay" role="status"></span></div>
+      <p id="editNote" class="notice" hidden></p>
+      <section id="asks" hidden><h2 id="asksHead">Questions for you</h2><ul id="askList"></ul></section>
+      <p id="colours" class="small"><span class="c fix">changed</span> <span class="c add">[added]</span> <span class="c ask">question</span> <span class="c mark">stop or comma</span> Press any of them to say yes or no, or to type your own.</p>
+      <div id="both"><div class="heads"><h2>Your words</h2><h2>Edited</h2></div></div>
+      <section id="habits" hidden><h2>What comes up again and again</h2><ul id="habitList"></ul></section>
+    </div>
   </div>
 </main>
 
@@ -86,7 +95,9 @@
 <script src="word.js"></script>
 <script src="text.js"></script>
 <script src="read.js"></script>
+<script src="notes.js"></script>
 <script src="store.js"></script>
 <script src="app.js"></script>
+<script src="edit.js"></script>
 </body>
 </html>

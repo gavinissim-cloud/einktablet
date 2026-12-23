@@ -21,11 +21,11 @@ function standIn({ account, images, files, absent }) {
     collection: (path) => { good(path, false); return { get: async () => { const docs = Object.keys(T.account).filter((k) => k.startsWith(path + "/") && k.split("/").length === path.split("/").length + 1).map(snap); return { docs, size: docs.length, metadata: { fromCache: false } }; } }; },
   };
   const sample = async (prompt, o = {}) => {
-    if (typeof prompt !== "string" || !Array.isArray(o.images) || o.images.some((b) => !(b instanceof Blob)) || o.images.length > images) throw { code: "invalid_request" };
-    const n = T.calls.length, call = { prompt, images: o.images, tier: o.modelTier }; T.calls.push(call);
+    if (typeof prompt !== "string" || (o.images !== undefined && (!Array.isArray(o.images) || !o.images.length || o.images.some((b) => !(b instanceof Blob)) || o.images.length > images))) throw { code: "invalid_request" };
+    const n = T.calls.length, call = { prompt, images: o.images || [], tier: o.modelTier }; T.calls.push(call);
     T.now++; T.most = Math.max(T.most, T.now);
     try {
-      const text = await T.answer(prompt, o.images, n);
+      const text = await T.answer(prompt, o.images || [], n);
       const end = (code) => { if (o.signal?.aborted) throw { code }; };
       for (let i = 0; i < text.length; i += 37) { await new Promise((r) => setTimeout(r, T.slow)); end("cancelled"); o.onText?.({ text: text.slice(0, i + 37), delta: text.slice(i, i + 37) }); }
       if (T.breakAfter === n) throw { code: "upstream_error", text };

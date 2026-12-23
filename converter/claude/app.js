@@ -8,7 +8,8 @@ const remember = (k, v) => { try { if (v === undefined) return localStorage.getI
 const pause = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const EDGE = 2600; // a page picture's longer side
 
-const docs = new Map(), pages = new Map(), writers = new Map(), inks = new Map(); // inks: lines each person has checked, with their pictures
+const docs = new Map(), pages = new Map(), writers = new Map(), inks = new Map(), edits = new Map(); // inks: lines each person has checked, with their pictures; edits: see edit.js
+const kept = (id) => docs.get(id) || writers.get(id) || inks.get(id) || edits.get(id);
 const state = { doc: null, view: "check", sel: null, review: false, undo: [], reading: null };
 store.onStatus = (s) => { $("saved").textContent = { saving: "Saving…", saved: "Saved", local: "Saved on this device" }[s] || ""; };
 
@@ -518,9 +519,9 @@ function place(sel) {
 }
 function closePanel() {
   state.sel?.ctl?.abort(); state.sel = null; state.review = false;
-  $("panel").hidden = true; $("panel").replaceChildren(); markSelected();
+  $("panel").hidden = true; $("panel").replaceChildren(); markSelected(); for (const x of $("both").querySelectorAll(".sel")) x.classList.remove("sel");
 }
-document.addEventListener("pointerdown", (e) => { if (!$("panel").hidden && !e.target.closest("#panel,.w,.dots,#next,#toast,.pg>header button")) closePanel(); });
+document.addEventListener("pointerdown", (e) => { if (!$("panel").hidden && !e.target.closest("#panel,.w,.c,.dots,#next,#editNext,#toast,.pg>header button")) closePanel(); });
 addEventListener("resize", () => state.sel && place(state.sel));
 
 // ---------- The round of unsure words ----------
@@ -607,7 +608,7 @@ function renderText() {
   $("flow").value = doc.flow ? "flow" : "lines";
   $("page").replaceChildren(...(list.length ? list : [{ text: "", dir: lang() === "mix" ? "L" : "R" }]).map((p) => { const e = el("p", { dir: way(p.dir) }); if (p.text) e.textContent = p.text; else e.append(el("br")); return e; }));
   if (doc.flow && !doc.final) studyDoc(doc);
-  const b = $("behind"); b.hidden = !doc.final?.behind;
+  drawEdited(); const b = $("behind"); b.hidden = !doc.final?.behind;
   if (!b.hidden) b.replaceChildren(el("span", { textContent: "Some words you changed under Check after editing here aren't in this document." }), el("button", { textContent: "Make the document again from Check", onclick: startOver }));
 }
 async function startOver() {
@@ -624,10 +625,15 @@ function study(page) {
   s = (async () => { const canvas = await pageCanvas(page).catch(() => null); if (canvas && (await studyPage(canvas, page.lines.slice(), () => pages.get(page.id) === page && page.status !== "reading"))) store.save(page); })().catch(console.warn).finally(() => studies.delete(page.id));
   studies.set(page.id, s); return s;
 }
+/** Look at the pages of a document that haven't been looked at yet, one after the other. Resolves how many there were. */
+async function lookAt(doc) {
+  const todo = docPages(doc).filter((p) => p.status === "done" && p.lines.some((l) => l.box && l.ai?.length && l.words.length && !l.m) && !unseen.has(p));
+  for (const p of todo) { unseen.add(p); await study(p); }
+  await Promise.all(docPages(doc).map((p) => studies.get(p.id))); return todo.length;
+}
 /** The paragraphs of a document whose pages haven't been looked at yet: once they have, it is shown again. */
 async function studyDoc(doc) {
-  const todo = docPages(doc).filter((p) => p.status === "done" && p.lines.some((l) => l.box && l.ai?.length && l.words.length && !l.m) && !unseen.has(p)); if (!todo.length) return;
-  for (const p of todo) { unseen.add(p); await study(p); }
+  if (!(await lookAt(doc))) return;
   if (state.doc === doc && state.view === "text" && doc.flow && !doc.final && !textTimer) renderText();
 }
 const unseen = new WeakSet(); // asked once: a line may have no ink to go by
@@ -683,7 +689,7 @@ function showView(v) {
   settle(); closePanel(); state.view = v;
   $("checkView").hidden = v !== "check"; $("textView").hidden = v !== "text";
   $("tabCheck").ariaSelected = v === "check"; $("tabText").ariaSelected = v === "text";
-  if (v === "text") renderText();
+  if (v === "text") { renderText(); showEdit(editOpen && !!editOf(state.doc)); }
 }
 $("tabCheck").onclick = () => showView("check"); $("tabText").onclick = () => showView("text");
 /** What a document's entry in the list says: how many words are still to be checked and, when none is
@@ -697,7 +703,7 @@ function tally(doc) {
 }
 async function openDoc(doc) {
   if (state.doc !== doc) { state.undo = []; $("undo").disabled = true; }
-  state.doc = doc; remember("hw-doc", doc.id); progressNote = "";
+  if (state.doc !== doc) editOpen = false; state.doc = doc; remember("hw-doc", doc.id); progressNote = "";
   $("homeView").hidden = true; $("docView").hidden = false; $("title").value = doc.title; $("checkView").replaceChildren(); docPages(doc).forEach(upgrade);
   showView("check"); renderCheck(); showProgress(); scrollTo(0, 0);
   if (doc.pages.some((id) => !pages.has(id)) || !doc.fresh) await loadPages(doc);
@@ -741,7 +747,7 @@ $("del").onclick = async () => {
   const doc = state.doc; if (!(await askBox(`Delete “${doc.title}” with its pages and text? This can't be undone.`, { ok: "Delete" }))) return;
   const list = docPages(doc); if (list.some((p) => p.status === "reading")) state.reading?.ctl.abort();
   for (const p of list) choosing.get(p.id)?.abort();
-  goHome(); docs.delete(doc.id); store.gone.add(doc); store.dirty.delete(doc.id); for (const p of list) pages.delete(p.id); renderHome();
+  dropEdit(doc); goHome(); docs.delete(doc.id); store.gone.add(doc); store.dirty.delete(doc.id); for (const p of list) pages.delete(p.id); renderHome();
   await Promise.all(list.map((p) => store.forget(p)));
   store.save({ id: doc.id, kind: "doc", deleted: true }); // so another device doesn't bring it back
 };
@@ -794,7 +800,7 @@ const dataBlob = (u) => { const [h, b] = u.split(","), s = atob(b), a = new Uint
 $("backUp").onclick = async () => {
   toast("Putting the backup together…");
   for (const d of docs.values()) if (d.pages.some((id) => !pages.has(id))) await loadPages(d);
-  const parts = [`{"app":"handwriting-claude","version":1,"writers":${JSON.stringify([...writers.values()])},"inks":${JSON.stringify([...inks.values()])},"docs":${JSON.stringify([...docs.values()])},"pages":[`]; let n = 0;
+  const parts = [`{"app":"handwriting-claude","version":1,"writers":${JSON.stringify([...writers.values()])},"inks":${JSON.stringify([...inks.values()])},"edits":${JSON.stringify([...edits.values()].filter((x) => docs.has(x.doc)))},"docs":${JSON.stringify([...docs.values()])},"pages":[`]; let n = 0;
   for (const d of docs.values()) for (const p of docPages(d)) { const b = await store.picture(p); parts.push((n++ ? "," : "") + JSON.stringify({ ...p, asset: null, picture: b ? await dataUrl(b) : null })); }
   parts.push("]}");
   await saveFile(`handwriting-backup-${new Date().toLocaleDateString("en-CA")}.json`, new Blob(parts, { type: "application/json" }));
@@ -813,11 +819,12 @@ async function bringOwn(data) {
   for (const w of data.writers) {
     const have = writers.get(w.id); if (!have) { writers.set(w.id, w); store.save(w); continue; }
     for (const [from, l] of Object.entries(w.fixes || {})) for (const f of l) { const at = (have.fixes[from] ||= []); if (!at.some((x) => x.to === f.to)) at.push(f); }
-    have.samples = [...have.samples, ...(w.samples || []).filter((s) => !have.samples.some((x) => x.t === s.t && x.from === s.from))].slice(0, 30); store.save(have);
+    have.samples = [...have.samples, ...(w.samples || []).filter((s) => !have.samples.some((x) => x.t === s.t && x.from === s.from))].slice(0, 30); if (w.habits) have.habits = { ...w.habits, ...have.habits }; store.save(have);
   }
   for (const k of data.inks || []) if (!inks.has(k.id)) { inks.set(k.id, k); store.save(k); }
   for (const { picture, ...p } of data.pages) if (!pages.has(p.id)) { calm(p); pages.set(p.id, p); if (picture) await store.savePicture(p, dataBlob(picture)); store.save(p); }
-  let n = 0; for (const d of data.docs) if (!docs.has(d.id)) { docs.set(d.id, d); store.save(d); n++; }
+  const fresh = data.docs.filter((d) => !docs.has(d.id)), n = fresh.length; for (const d of fresh) { docs.set(d.id, d); store.save(d); }
+  for (const x of data.edits || []) if (fresh.some((d) => d.id === x.doc)) { edits.set(x.id, x); store.save(x); }
   return n;
 }
 /** A backup of the earlier converter: its pages with their lines, and what it learned. */
@@ -851,10 +858,10 @@ async function bringOld(data) {
 addEventListener("pagehide", () => { settle(); store.flush(); });
 document.addEventListener("visibilitychange", () => { if (document.hidden) { settle(); store.flush(); } });
 const takeItem = (i) => {
-  const m = i.kind === "doc" ? docs : i.kind === "writer" ? writers : i.kind === "ink" ? inks : i.kind === "page" ? pages : null; if (!m) return;
+  const m = i.kind === "doc" ? docs : i.kind === "writer" ? writers : i.kind === "ink" ? inks : i.kind === "edit" ? edits : i.kind === "page" ? pages : null; if (!m) return;
   if (i.deleted) m.delete(i.id); else m.set(i.id, i);
 };
-(async () => {
+const start = async () => {
   const local = await store.localItems(), here = new Map(local.map((i) => [i.id, i]));
   for (const i of local) { if (i.kind === "page") calm(i); takeItem(i); }
   renderHome();
@@ -864,17 +871,17 @@ const takeItem = (i) => {
     account = await store.connect();
     if (account) {
       for (const i of await store.accountItems()) {
-        const h = here.get(i.id), live = docs.get(i.id) || writers.get(i.id) || inks.get(i.id);
+        const h = here.get(i.id), live = kept(i.id);
         here.delete(i.id);
         if (Math.max(h?.updated || 0, live?.updated || 0) >= i.updated) { if ((live || h).updated > i.updated) store.push(live || h); continue; }
         takeItem(i); store.keepLocal(i);
         if (state.doc?.id === i.id && !i.deleted) { state.doc = docs.get(i.id); $("title").value = i.title; } else if (state.doc?.id === i.id) goHome();
       }
-      for (const i of here.values()) if (i.sent !== i.updated) await store.push(docs.get(i.id) || writers.get(i.id) || inks.get(i.id) || pages.get(i.id) || i); // made here while the account couldn't be reached
+      for (const i of here.values()) if (i.sent !== i.updated) await store.push(kept(i.id) || pages.get(i.id) || i); // made here while the account couldn't be reached
       for (const p of pages.values()) if (!p.asset && docs.has(p.doc)) store.picture(p);
       if (state.doc) loadPages(state.doc);
     }
   } catch (e) { console.warn("Account storage:", e); }
   if (!state.doc) renderHome();
   $("saved").textContent = account ? "Saved in your Claude account" : "Saved on this device";
-})();
+};

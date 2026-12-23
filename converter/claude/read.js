@@ -251,7 +251,8 @@ function nextTurn() {
   }
 }
 let sampleReady = null, tierNote = "";
-async function claudeSample() {
+/** words: a request without pictures. */
+async function claudeSample(words = false) {
   sampleReady ||= (async () => {
     const sample = await window.claude?.use("sample").catch(() => null);
     if (!sample) return null;
@@ -260,13 +261,13 @@ async function claudeSample() {
   })();
   const got = await sampleReady;
   if (!got) { sampleReady = null; throw { code: "no_claude" }; }
-  if (!got.pictures) { sampleReady = null; throw { code: "images_unavailable" }; }
+  if (!got.pictures && !words) { sampleReady = null; throw { code: "images_unavailable" }; }
   return got;
 }
-async function ask(prompt, canvases, { onText, signal } = {}) {
-  const { sample } = await claudeSample();
+async function ask(prompt, canvases, { onText, signal, words = false } = {}) {
+  const { sample } = await claudeSample(words);
   const images = await Promise.all(canvases.map((c) => jpeg(c)));
-  const r = await sample(prompt, { images, modelTier: "complex", cache: false, signal, onText });
+  const r = await sample(prompt, { ...(images.length ? { images } : {}), modelTier: "complex", cache: false, signal, onText });
   if (r.modelTierApplied && r.modelTierApplied !== "complex") tierNote = "Your plan answered with a lighter Claude model, so expect a few more mistakes.";
   return r;
 }
