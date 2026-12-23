@@ -118,7 +118,10 @@ details>*:not(summary){margin-bottom:12px}
 dialog{border:0;border-radius:12px;padding:20px;max-width:min(460px,calc(100vw - 32px));background:var(--sheet);color:var(--ink)}
 dialog::backdrop{background:#0a122b88}
 dialog form{display:grid;gap:14px}
-#boxInput{min-height:46px;border:1.5px solid var(--rule);border-radius:8px;padding:0 12px;background:var(--bg)}
+dialog h2{margin:0}dialog .field{max-width:none}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.tick{display:flex;gap:10px;align-items:center;min-height:32px;cursor:pointer}.tick input{width:20px;height:20px;margin:0;flex:none;accent-color:var(--penInk)}
+:is(#boxInput,dialog .field input){width:100%;min-height:46px;border:1.5px solid var(--rule);border-radius:8px;padding:0 12px;background:var(--bg)}
+dialog input:disabled{opacity:.45}
 
 @media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}.sheet{--g:40px;min-height:calc(var(--g)*6)}.intro{max-width:none}}
 @media(max-width:600px){

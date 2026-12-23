@@ -102,14 +102,23 @@ for (const rashi of [false, true]) {
   const said = body.match(/<w:p>.*?<\/w:p>/gs).map((p) => [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)<|<w:(?:br|tab)\/>/g)].map((m) => m[1] ?? " ").join("")).join(" ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').split(/\s+/).filter(Boolean).join(" ");
   eq(said, sf.map((p) => p.text).join(" ")); eq([body.includes("framePr"), (body.match(/w:rStyle w:val="Opening"/g) || []).length], [false, 3]); eq((body.match(/w:highlight/g) || []).length, 1);
   assert(body.includes('<w:cols w:num="2"')); assert(z.includes("Noto Rashi Hebrew") === rashi); n += 2;
-  const [, first] = body.match(/<w:p>.*?<\/w:p>/gs), lines = first.split("<w:br/>"); assert(lines.length > 2 && lines.every((l) => /<w:t/.test(l)) && /^<\/w:r><w:r><w:tab\/>/.test(lines[1]) && lines.at(-1).includes("<w:tab/>")); n++; // the second line is set in, the last begins in the middle
+  const first = body.match(/<w:p>.*?<\/w:p>/gs).find((p) => p.includes("Opening")), lines = first.split("<w:br/>"); assert(lines.length > 2 && lines.every((l) => /<w:t/.test(l)) && /^<\/w:r><w:r><w:tab\/>/.test(lines[1]) && lines.at(-1).includes("<w:tab/>")); n++; // the second line is set in, the last begins in the middle
 }
 assert(!(await T.seferFile([{ text: long, dir: "R" }], null, ruler).text()).includes("embedRegular")); n++; // no letters at hand, no heading: still a file
 
 // Lines shared out: each fits, the first two are shorter, and the evenest way is taken
 const cut = T.evenLines(Array(20).fill(100), 20, (k) => (k < 2 ? 500 : 720)); eq(cut, [0, 4, 8, 14]); eq(T.evenLines([100, 900], 20, () => 700), null, "a word wider than the column"); eq(T.evenLines([100], 20, () => 700), [0]);
 // Columns: a full page's gaps fill it to the foot, the last page keeps the plain gap, and no line stands alone
-eq(T.columnGaps([4, 5, 4, 5, 4, 5], { lines: 10, line: 100, gap: 30 }), [92, 30, 92, 30, 30, 30]); eq(T.columnGaps([3], { lines: 10, line: 100, gap: 30 }), [30]);
+const tall = { lines: 10, line: 100, gap: 30 }; eq(T.columnGaps([4, 5, 4, 5, 4, 5], tall), { gaps: [92, 30, 92, 30, 30, 30], last: 4 }); eq(T.columnGaps([3], tall), { gaps: [30], last: 0 });
+eq(T.columnGaps([3, 3, 3, 3, 3, 3], tall, 3), { gaps: [92, 30, 92, 30, 30, 30], last: 4 }, "a title makes the first page's columns shorter"); eq(T.columnGaps([25], tall).last, -1, "one long paragraph over both pages");
+
+// The top of the page: half of the name on each side of the daf, the page's number at the end; the title where the piece begins
+const partOf = async (o, ps = sf) => { const z = Buffer.from(await T.seferFile(ps, null, ruler, o).arrayBuffer()).toString("utf8"), cut = (a, b) => z.slice(z.indexOf(a), z.indexOf(b)); return { top: [...cut("<w:hdr ", "</w:hdr>").matchAll(/<w:t(?: [^>]*)?>([^<]*)<|<w:tab\/>/g)].map((m) => m[1] ?? "|").join(""), size: +(cut("<w:hdr ", "</w:hdr>").match(/<w:b\/><w:bCs\/><w:sz w:val="(\d+)"/) || [])[1], body: cut("<w:body>", "</w:body>") }; };
+const a1 = await partOf({ name: "בית <אברהם>", daf: 'דף ב ע"א', title: "ענין אחר" }); eq(a1.top, "|בית|דף ב ע&quot;א|&lt;אברהם&gt;|א"); eq(a1.size, 34); assert(a1.body.includes(">ענין אחר<") && !a1.body.includes("ענין החצר") && a1.body.includes('w:fmt="hebrew1" w:start="1"')); n++;
+const a2 = await partOf({ name: "ברכה", title: "", first: 14 }); eq(a2.top, "|ברכה|||א"); assert(!a2.body.includes('w:val="Title"') && /ענין/.test(a2.body) && a2.body.includes('w:start="14"')); n++; // the middle of a piece: no title, and no word of the text is left out
+const a3 = await partOf({ name: "שם ארוך מאד של ספר גדול שאין לו סוף ואינו נכנס", daf: "פרק ראשון דף קכז עמוד שני ועוד הרבה" }); assert(a3.size >= 8 && a3.size < 34); n++;
+const a4 = await partOf({ name: "Book of Notes", daf: "2a" }, [sf[3], sf[3]]); eq(a4.top, "|Book of|2a|Notes|1"); assert(a4.body.includes('w:fmt="decimal"') && !/<\/w:cols><w:bidi\/>|w:space="400"\/><w:bidi\/>/.test(a4.body)); n++;
+eq((await partOf({}, [])).top, "||||א", "nothing filled in, nothing written: still a file");
 
 // Marks beside a phrase in the other language stand where the writer puts them
 const split = (t, d = "L") => T.splitMarks(T.answerWords(t), d).map((w) => w.t).join("|");

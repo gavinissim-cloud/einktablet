@@ -61,7 +61,7 @@
     <div class="row tools">
       <select id="flow" aria-label="Lines"><option value="flow">Join lines into paragraphs</option><option value="lines">Keep my line breaks</option></select>
       <button id="word" class="main">Word file</button><button id="copy">Copy</button><button id="plain">Text file</button>
-      <span class="row"><button id="sefer">Sefer page (Word)</button><select id="letters" aria-label="Letters of the sefer page"><option value="square">Square letters</option><option value="rashi">Rashi letters</option></select></span>
+      <button id="sefer">Sefer page (Word)</button>
     </div>
     <p id="behind" class="notice" hidden></p>
     <div id="page" class="paper" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="The document"></div>
@@ -71,6 +71,16 @@
 <div id="panel" role="dialog" aria-label="Choices for this word" hidden></div>
 <div id="toast" role="status" hidden></div>
 <dialog id="box"><form method="dialog"><p id="boxText"></p><input id="boxInput" dir="auto" autocomplete="off"><div class="row"><button id="boxOk" value="ok" class="main">OK</button><button id="boxNo" value="no" formnovalidate>Cancel</button></div></form></dialog>
+<dialog id="seferBox" aria-labelledby="seferHead"><form method="dialog">
+  <h2 id="seferHead">Sefer page</h2>
+  <label class="field">Name of the sefer, at the top of every page<input id="seferName" dir="auto" autocomplete="off" maxlength="60"></label>
+  <label class="field">Daf, in the middle of the top<input id="seferDaf" dir="auto" autocomplete="off" maxlength="40" placeholder="דף ב ע&quot;א"></label>
+  <label class="field">Title, where the piece begins<input id="seferTitle" dir="auto" autocomplete="off" maxlength="160"></label>
+  <label class="tick"><input type="checkbox" id="seferMiddle">This is the middle of a piece: no title</label>
+  <div class="pair"><label class="field">First page number<input type="number" id="seferFrom" min="1" max="999" inputmode="numeric"></label>
+  <label class="field">Letters<select id="letters"><option value="square">Square</option><option value="rashi">Rashi</option></select></label></div>
+  <div class="row"><button value="ok" class="main">Make the Word file</button><button value="no" formnovalidate>Cancel</button></div>
+</form></dialog>
 
 <script src="ink.js"></script>
 <script src="word.js"></script>

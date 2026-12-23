@@ -653,11 +653,25 @@ async function saveFile(name, data) {
 $("word").onclick = () => { settle(); saveFile(fileName() + ".docx", wordFile("", paras(state.doc))); };
 /** The same words set like a page of a sefer, always in paragraphs. The letters come along in the file. */
 let seferRulers = null;
+/** What stands on top of the sefer page. Kept with the document; a new one starts with the sefer's name last used. */
+function askSefer(doc, list) {
+  const d = $("seferBox"), was = doc.sefer || {}, head = isHeading(list) ? list[0].text.trim() : "", named = [...docs.values()].filter((x) => x.sefer?.name).sort((a, b) => b.updated - a.updated)[0];
+  $("seferName").value = was.name ?? named?.sefer.name ?? ""; $("seferDaf").value = was.daf || ""; $("seferFrom").value = was.from || 1;
+  $("seferTitle").value = was.head === head ? was.title : head; // the text's own heading, until another is typed
+  $("seferTitle").disabled = $("seferMiddle").checked = !!was.middle; d.returnValue = ""; d.showModal();
+  return new Promise((ok) => { d.onclose = () => {
+    if (d.returnValue !== "ok") return ok(null);
+    const said = (id) => $(id).value.trim().replace(/\s+/g, " "), top = { name: said("seferName"), daf: said("seferDaf"), title: said("seferTitle"), head, middle: $("seferMiddle").checked, from: Math.min(999, Math.max(1, Math.round(+$("seferFrom").value) || 1)) };
+    if (docs.has(doc.id) && JSON.stringify(top) !== JSON.stringify(doc.sefer)) { doc.sefer = top; store.save(doc); }
+    ok(top);
+  }; });
+}
+$("seferMiddle").onchange = () => { $("seferTitle").disabled = $("seferMiddle").checked; };
 $("sefer").onclick = async () => {
-  settle(); const doc = state.doc, name = fileName(), list = doc.final?.paras || autoParas(doc, true);
+  settle(); const doc = state.doc, name = fileName(), list = doc.final?.paras || autoParas(doc, true), top = await askSefer(doc, list); if (!top) return;
   const fonts = await import(new URL("sefer-font.js", document.baseURI).href).catch(() => null);
   const kinds = fonts && { square: fonts.square, bold: fonts.bold, rashi: fonts.rashi }; seferRulers ||= seferRuler(kinds);
-  saveFile(name + ".docx", seferFile(list, kinds, await seferRulers, { rashi: $("letters").value === "rashi" }));
+  saveFile(name + ".docx", seferFile(list, kinds, await seferRulers, { rashi: $("letters").value === "rashi", name: top.name, daf: top.daf, title: top.middle ? "" : top.title, first: top.from }));
 };
 $("letters").value = remember("hw-letters") === "rashi" ? "rashi" : "square";
 $("letters").onchange = () => remember("hw-letters", $("letters").value);
