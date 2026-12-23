@@ -14,15 +14,17 @@ def img(P,box):
 def mark(s): return re.sub(r"\{(.*?)\}",r"<mark>\1</mark>",re.sub(r"⟦(.*?)⟧",r"<ins>\1</ins>",html.escape(s.replace("¶",""),quote=False)))
 W=r"\"?[\u05d0-\u05ea]+(?:['\"][\u05d0-\u05ea]+)*(?:'(?![a-z\u05d0-\u05ea]))?(?:\"(?![\u05d0-\u05ea]))?:?"
 def en(s): return re.sub(W+"(?: "+W+")*",lambda m:f"<bdi dir=rtl>{m[0]}</bdi>",s)
-def read(s):
-    hebrew=len(re.findall("[\u05d0-\u05ea]",s))>len(re.findall("[A-Za-z]",s)); s=re.sub(r"\{(.*?)\}",r"<mark>\1</mark>",html.escape(s,quote=False))
+count=lambda s:(len(re.findall("[\u05d0-\u05ea]",s)),len(re.findall("[A-Za-z]",s)))
+def read(s,hebrew):   # hebrew: the page is; a line of an English page goes left to right even when most of its words are Hebrew
+    a,b=count(s); hebrew=a>0 and (hebrew or b==0); s=re.sub(r"\{(.*?)\}",r"<mark>\1</mark>",html.escape(s,quote=False))
     return '<p class="en rtl" dir=rtl>'+s if hebrew else "<p class=en>"+"".join(p if p.startswith("<") else en(p) for p in re.split(r"(<[^>]*>)",s))
 body,he="",[]
 for n in PAGES:
     L=open(f"lines/p{n}.txt",encoding="utf8").read().strip("\n").split("\n"); assert len(L)%2==0,f"p{n}.txt: not two rows for each line"
     rows=list(zip(L[::2],L[1::2])); B=json.load(open(f"lines/p{n}.boxes.json")); assert len(B)==len(rows),f"page {n}: {len(rows)} lines typed, {len(B)} boxes: look at lines/p{n}.boxes.png and put the boxes right"
     P=ImageOps.exif_transpose(Image.open(f"pages/p{n}.jpg")).convert("RGB"); he+=[b for b in L[1::2] if b!="-"]
-    body+=f"<h2>Page {n}</h2>"+"".join(f'<section><b class=n>{k+1}</b><div><img src="data:image/jpeg;base64,{img(P,B[k])}">{read(a)}</p><p class=he dir=rtl lang=he>{mark("" if b=="-" else b)}</p></div></section>' for k,(a,b) in enumerate(rows))
+    a,b=count(" ".join(L[::2])); hebrew=a>b
+    body+=f"<h2>Page {n}</h2>"+"".join(f'<section><b class=n>{k+1}</b><div><img src="data:image/jpeg;base64,{img(P,B[k])}">{read(a,hebrew)}</p><p class=he dir=rtl lang=he>{mark("" if b=="-" else b)}</p></div></section>' for k,(a,b) in enumerate(rows))
 flat=lambda s:re.sub(r"\s+"," ",re.sub(r"[⟦⟧{}¶]","",s)).strip()
 print("same words as text.txt:",flat(" ".join(he)) in flat(open("text.txt",encoding="utf8").read()) if os.path.exists("text.txt") else "no text.txt yet")
 title=f"Page {PAGES[0]}" if len(PAGES)==1 else f"Pages {PAGES[0]} to {PAGES[-1]}"

@@ -78,7 +78,7 @@ def para(q,f,u,gap):
 def sect(type_,cols,bottom,foot,start=False,h=True):
     return ('<w:sectPr><w:headerReference w:type="default" r:id="rId4"/>'+(f'<w:footerReference w:type="default" r:id="{foot}"/>')+f'<w:type w:val="{type_}"/><w:pgSz w:w="9638" w:h="13606"/><w:pgMar w:top="1500" w:right="1000" w:bottom="{bottom}" w:left="1000" w:header="760" w:footer="1000" w:gutter="0"/><w:pgNumType w:fmt="hebrew1"'+(' w:start="1"' if start else '')+'/>'+(f'<w:cols w:num="2" w:space="400"/>' if cols==2 else '<w:cols w:space="400"/>')+'<w:bidi/></w:sectPr>')
 low=lambda L:13606-1500-(L*LINE+12)
-head=d[:d.index('<w:p><w:pPr><w:pStyle w:val="Body"/>')]; head=re.sub(r'<w:sectPr>.*?</w:sectPr>',lambda m:sect("nextPage",1,low(35),"rId11",True),head)
+head=d[:d.index('<w:p><w:pPr><w:pStyle w:val="Body"/>')]; head=re.sub(r'<w:sectPr>.*?</w:sectPr>',lambda m:sect("nextPage",1,low(pages[0][0]),"rId11",True),head)
 body=head
 for n,(L,a,b,g1,g2,ns) in enumerate(pages,1):
     end=n==len(pages); ps=[]
