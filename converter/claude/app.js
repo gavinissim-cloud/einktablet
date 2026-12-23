@@ -77,7 +77,7 @@ async function setPicture(page, canvas, lang) {
   // From here on all at once: what is on the screen always belongs to the lines there are.
   page.noLines = !found?.length;
   page.lines = (found || []).map((box) => ({ id: newId("l"), box: trimLine(level, box), dir: lang === "mix" ? "L" : "R", words: [], st: "wait" }));
-  page.asset = null; page.status = "waiting"; page.err = ""; page.v = 2; page.all = 1; page.w = level.width; page.h = level.height;
+  page.asset = null; page.status = "waiting"; page.err = ""; page.v = 2; page.all = page.wide = 1; page.w = level.width; page.h = level.height;
   canvases.set(page.id, Promise.resolve(level));
   if (state.sel?.page === page) closePanel();
   renderPage(page);
@@ -135,7 +135,7 @@ async function readPages(doc, list) {
 async function readPage(doc, page, only, signal, halt) {
   const canvas = await pageCanvas(page);
   if (!canvas) { page.status = "paused"; page.err = "The picture of this page isn't on this device."; renderPage(page); return; }
-  page.status = "reading"; page.err = "";
+  page.status = "reading"; page.err = ""; widen(page, canvas);
   const waiting = () => (only || page.lines).filter((l) => l.st === "wait");
   const once = async () => {
     const todo = waiting(), first = page.lines.slice(), at = new Map(todo.map((l) => [first.indexOf(l) + 1, l])), had = new Map(), under = new Map(), found = page.noLines && !only;
@@ -156,7 +156,7 @@ async function readPage(doc, page, only, signal, halt) {
       else if (!line) return;
       else if (had.has(r.n)) { const above = had.get(r.n); line = newLine(page, { ...above.box }); page.lines.splice(page.lines.indexOf(above) + 1, 0, line); } // two lines of writing in one picture
       had.set(r.n, line);
-      delete line.m; Object.assign(line, asRead(r, line.box), { st: r.words.length ? "done" : "empty" });
+      delete line.m; delete line.cut; Object.assign(line, asRead(r, line.box), { st: r.words.length ? "done" : "empty" });
       if (line.old) { const ok = line.old.filter((w) => w.ok).map((w) => w.t); for (const w of line.words) { const k = ok.indexOf(w.t); if (k >= 0) { w.ok = 1; ok.splice(k, 1); } } delete line.old; }
       store.save(page); renderPageSoon(page); showProgress();
     };
@@ -276,6 +276,31 @@ async function pageChoices(page) {
 }
 // ---------- Lines that were never read ----------
 const strays = new Map(); // page id -> writing that stands outside all of its lines (pages read before the line finder saw them)
+/** Pages read while the line finder could cut a page's side off: every line gets the whole of its picture, once.
+ *  What was read from a part of it can be read again (cut), unless something in it was already put right. */
+function widen(page, canvas) {
+  if (page.wide) return false; page.wide = 1; if (page.noLines) return false;
+  const wider = widerLines(canvas, page.lines), mix = langOf(page) === "mix"; if (!wider.size) return false;
+  for (const [line, box] of wider) {
+    line.box = box; const t = mix && line.words.length ? joinMarks(line.words, line.dir) : [], dir = t.length ? lineWay(canvas, box, t, line.dir) : line.dir;
+    if (dir !== line.dir) { line.words = splitMarks(t, dir); line.dir = dir; } // which way it runs is seen in the whole of its ink
+    if (line.words.length && !line.words.some((w) => w.ok || w.c)) line.cut = 1;
+  }
+  state.undo = state.undo.filter((u) => u.page !== page); $("undo").disabled = !state.undo.length; return true;
+}
+async function widenPage(page) {
+  if (page.wide || page.status === "reading") return; const canvas = await pageCanvas(page); if (!canvas || pages.get(page.id) !== page || page.status === "reading") return;
+  await pause(); if (page.status !== "reading") { if (widen(page, canvas)) renderPage(page); store.save(page); }
+}
+const cutLines = (page) => page.lines.filter((l) => l.cut && l.st === "done" && l.words.length && !l.words.some((w) => w.ok || w.c));
+async function readCut(page) {
+  const list = cutLines(page); if (!list.length || page.status !== "done") return;
+  choosing.get(page.id)?.abort(); closePanel(); keepUndo(page);
+  for (const l of list) { l.old = l.words; l.words = []; l.st = "wait"; } renderPage(page);
+  try { await readPage(docOf(page), page, list, null); if (docOf(page)?.final) { docOf(page).final.behind = true; store.save(docOf(page)); } if (state.doc?.id === page.doc) toast("Read again.", "Undo", undo); }
+  catch (e) { toast(errorText(e)); }
+  store.save(page); tally(docOf(page)); renderPage(page); getChoices(page);
+}
 async function findStrays(page) {
   if (page.all || page.status !== "done" || page.noLines || strays.has(page.id)) return;
   const canvas = await pageCanvas(page); if (!canvas || pages.get(page.id) !== page || page.status !== "done") return;
@@ -336,9 +361,14 @@ function fillPage(s, page) {
   const rows = new Map([...s.querySelectorAll(".line")].map((r) => [r.dataset.line, r])), widest = Math.max(1, ...page.lines.map((l) => (l.box ? l.box.right - l.box.left : 0)));
   let more = s.querySelector(".more"); const n2 = page.status === "done" ? strays.get(page.id)?.length || 0 : 0;
   if (!n2) more?.remove(); else { if (!more) { more = el("p", { className: "notice more" }); head.after(more); } if (more.n !== n2) { more.n = n2; more.replaceChildren(el("span", { textContent: n2 > 1 ? `${n2} lines of this page were never read.` : "One line of this page was never read." }), el("button", { className: "main", textContent: n2 > 1 ? "Read them" : "Read it", onclick: () => readStrays(page) })); } }
-  let after = n2 ? more : head;
+  let part = s.querySelector(".part"); const n3 = page.status === "done" ? cutLines(page).length : 0, plural = n3 > 1;
+  if (!n3) part?.remove(); else {
+    if (!part) { part = el("p", { className: "notice part" }); (n2 ? more : head).after(part); }
+    if (part.n !== n3) { part.n = n3; part.replaceChildren(el("span", { textContent: `${plural ? `${n3} lines were` : "One line was"} read while the right or left side of the picture was cut off.` }), el("button", { className: "main", textContent: plural ? "Read them again" : "Read it again", onclick: () => readCut(page) }), el("button", { textContent: "Leave them".replace("them", plural ? "them" : "it"), onclick: () => { for (const l of page.lines) delete l.cut; store.save(page); renderPage(page); } })); }
+  }
+  let after = n3 ? part : n2 ? more : head;
   page.lines.forEach((line, i) => {
-    const key = JSON.stringify([line.st, line.dir, line.words.map((w) => (isUnsure(w) ? [w.t] : w.t)), i]);
+    const key = JSON.stringify([line.st, line.dir, line.words.map((w) => (isUnsure(w) ? [w.t] : w.t)), i, line.box && [line.box.left, line.box.right, line.box.top, line.box.bottom, widest]]);
     let r = rows.get(line.id); rows.delete(line.id);
     if (!r) { r = el("div", { className: "line" }); r.dataset.line = line.id; }
     if (r.key !== key && !r.querySelector(".edit")) { r.key = key; fillLine(r, page, line, i, widest); s.strips = false; }
@@ -354,7 +384,8 @@ function fillLine(r, page, line, i, widest) {
   if (line.box && !strip) { strip = el("div", { className: "strip" }, el("div", { className: "ink" }, el("canvas", { width: 1, height: 1 }))); r.append(strip); }
   if (strip) {
     // Its shape before it is drawn (cropLine's margins included), so nothing jumps.
-    const c = strip.querySelector("canvas"), h = (line.box.bottom - line.box.top) * (page.h || 1300); if (c.width === 1) c.style.aspectRatio = ((line.box.right - line.box.left) * (page.w || 1000) + h * 0.1) / (h * 1.24 || 1);
+    const c = strip.querySelector("canvas"), h = (line.box.bottom - line.box.top) * (page.h || 1300), of = [line.box.left, line.box.right, line.box.top, line.box.bottom].join(); if (c.of !== of) { c.of = of; c.width = c.height = 1; } // (another part of the page: drawn anew)
+    if (c.width === 1) c.style.aspectRatio = ((line.box.right - line.box.left) * (page.w || 1000) + h * 0.1) / (h * 1.24 || 1);
     strip.style.setProperty("--w", Math.max(0.25, (line.box.right - line.box.left) / widest)); strip.style.marginInlineStart = line.dir === "R" ? "auto" : "0"; strip.dir = way(line.dir); // (a phone starts it at the line's beginning)
   }
   r.classList.toggle("none", line.st === "empty");
@@ -776,7 +807,7 @@ async function openDoc(doc) {
   showView("check"); renderCheck(); showProgress(); scrollTo(0, 0);
   if (doc.pages.some((id) => !pages.has(id)) || !doc.fresh) await loadPages(doc);
   if (state.doc?.id !== doc.id) return;
-  for (const p of docPages(doc)) { if (p.ask && p.status === "done" && !state.reading) getChoices(p); await findStrays(p).catch(console.warn); if (state.doc?.id !== doc.id) return; } // a round that was cut short; writing that was passed over
+  for (const p of docPages(doc)) { await widenPage(p).catch(console.warn); if (p.ask && p.status === "done" && !state.reading) getChoices(p); await findStrays(p).catch(console.warn); if (state.doc?.id !== doc.id) return; } // a round that was cut short; writing that was passed over
 }
 /** A document's pages from the account (another device's work), when newer than here. */
 async function loadPages(doc) {

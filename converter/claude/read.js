@@ -397,15 +397,18 @@ async function readInk(page, items, { lang, writer, lines, onWord, signal }) {
 }
 
 // ---------- Where a word is on the page ----------
+/** An English sentence with Hebrew words in it, also when a Hebrew word begins it. */
+const mostlyEnglish = (t) => { const en = t.filter(hasLatin).length; return en >= 4 && en >= t.filter(hasHebrew).length * 2; };
 /** Which way a line of an English and Hebrew page runs: by where its words stand in the ink when it has
  *  both languages (what Claude says about that is sometimes wrong, and then the whole line shows flipped). */
 function lineWay(page, box, words, said) {
   const t = words.map((w) => w.t), first = t.find((x) => hasHebrew(x) || hasLatin(x));
   if (!t.some(hasHebrew)) return t.some(hasLatin) ? "L" : said || "L";
   if (!t.some(hasLatin)) return said || "R";
+  if (said === "L" && hasLatin(first) && mostlyEnglish(t)) return "L"; // nothing speaks against it (the ink alone can't tell when words are missing)
   const fit = (dir) => placeWords(page, box, placeOrder(t, dir).filter((i) => !onlyMarks(t[i])).map((i) => t[i]))?.cost;
   try { const l = box && fit("L"), r = box && fit("R"); if (l != null && r != null && Math.abs(l - r) > 0.06) return l < r ? "L" : "R"; } catch (e) { console.warn(e); }
-  return hasLatin(first) ? "L" : said || mainWay(t.join(" "));
+  return hasLatin(first) || mostlyEnglish(t) ? "L" : said || mainWay(t.join(" "));
 }
 /** Is the last word of a Hebrew line really its first? A word alone at the right edge with a wide gap
  *  after it (the end of the sentence above) is sometimes read last. The ink shows where it stands. */

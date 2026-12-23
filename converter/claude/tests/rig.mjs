@@ -60,13 +60,13 @@ export async function open({ account = {}, images = 8, files = {}, absent = [], 
 export async function close() { await browser?.close(); server?.close(); }
 
 /** A picture of lines of text (printed, but laid out like a page): a PNG buffer. */
-export async function drawn(page, lines, { w = 1500, h = 0, step = 78, x = 110 } = {}) {
-  const u = await page.evaluate(({ lines, w, h, step, x }) => {
+export async function drawn(page, lines, { w = 1500, h = 0, step = 78, x = 110, ltr = false } = {}) {
+  const u = await page.evaluate(({ lines, w, h, step, x, ltr }) => {
     const c = document.createElement("canvas"); c.width = w; c.height = h || 160 + lines.length * step; const g = c.getContext("2d");
     g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#111"; g.font = "40px 'DejaVu Sans',Arial,sans-serif";
-    lines.forEach((t, i) => { const he = /^[^A-Za-z]*[\u05d0-\u05ea]/.test(t); g.direction = he ? "rtl" : "ltr"; g.textAlign = he ? "right" : "left"; g.fillText(t, he ? w - x : x, 120 + i * step); });
+    lines.forEach((t, i) => { const he = !ltr && /^[^A-Za-z]*[\u05d0-\u05ea]/.test(t); g.direction = he ? "rtl" : "ltr"; g.textAlign = he ? "right" : "left"; g.fillText(t, he ? w - x : x, 120 + i * step); });
     return c.toDataURL("image/png");
-  }, { lines, w, h, step, x });
+  }, { lines, w, h, step, x, ltr });
   return Buffer.from(u.split(",")[1], "base64");
 }
 export const upload = (page, buffer, name = "notes.png", mimeType = "image/png") => page.setInputFiles("#files", { name, mimeType, buffer });

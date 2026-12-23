@@ -233,13 +233,20 @@ function findLinesInWriting(src) {
   if (!lines || !whole) return lines || whole;
   if (clean && whole.length >= lines.length * 2) return whole;
   // The cut must never leave out writing: rows full of close writing on ruled paper can look as rough as a table, and the
-  // paper then seems to end there. What the whole picture shows above and below the cut, within the page's sides, is looked at.
+  // paper then seems to end there. What the whole picture shows above and below the cut, within the page's sides, is looked at,
+  // and so is what it shows beside the cut: in a clean picture any writing there; in a photo (a table, the page beside this one)
+  // only when line after line runs straight on through the cut, as no writing does at the edge of a page.
   const l = (a.x / src.width) * 1000, r = ((a.x + a.w) / src.width) * 1000, t = (a.y / src.height) * 1000, b = ((a.y + a.h) / src.height) * 1000;
   const lost = whole.filter((x) => { const mid = (x.top + x.bottom) / 2; return (mid < t || mid > b) && written(src, { ...x, left: Math.max(l, x.left), right: Math.min(r, x.right) }); });
-  if (!lost.length) return lines;
-  if (clean) return whole;
+  const inside = whole.filter((x) => { const mid = (x.top + x.bottom) / 2; return mid >= t && mid <= b; });
+  const beyond = (x0, x1) => inside.some((x) => written(src, { ...x, left: Math.max(x.left, x0), right: Math.min(x.right, x1) }));
+  if (clean) return lost.length || beyond(r, 1000) || beyond(0, l) ? whole : lines;
+  const through = (at) => (x) => [at - 30, at].every((left) => penInk(src, { ...x, left: Math.max(0, left), right: Math.min(1000, left + 30) })?.runs.length);
+  const right = inside.filter((x) => x.right > r + 15).filter(through(r)), left = inside.filter((x) => x.left < l - 15).filter(through(l)), many = Math.max(3, inside.length * 0.6);
+  const x0 = left.length >= many ? Math.min(...left.map((x) => x.left)) : l, x1 = right.length >= many ? Math.max(...right.map((x) => x.right)) : r;
+  if (!lost.length && x0 === l && x1 === r) return lines;
   const pad = src.height * 0.02, from = Math.max(0, Math.min(a.y, ...lost.map((x) => (x.top / 1000) * src.height - pad))), to = Math.min(src.height, Math.max(a.y + a.h, ...lost.map((x) => (x.bottom / 1000) * src.height + pad)));
-  return linesIn({ ...a, y: from, h: to - from }) || whole;
+  return linesIn({ x: (x0 / 1000) * src.width, y: from, w: ((x1 - x0) / 1000) * src.width, h: to - from }) || whole;
 }
 /** Whether there is writing in this box: more than a stroke, a smudge or the page's edge. */
 function written(page, box) { const pen = box.right > box.left && penInk(page, box); return !!pen && pen.runs.reduce((n, [a, b]) => n + b - a, 0) >= 150; }
@@ -683,6 +690,16 @@ function lookApart(a, b) {
     p = q; L = M;
   }
   return p[m] / (L[m] || 1);
+}
+/** Lines whose picture stops where the writing goes on at its side, with the whole width of them: Map line -> box. */
+function widerLines(page, lines) {
+  const found = findLinesInWriting(page) || [], out = new Map(), mid = (b) => (b.top + b.bottom) / 2, holds = (b, m) => b.top <= m && b.bottom >= m;
+  for (const line of lines) {
+    const b = line.box, f = b && found.find((f) => holds(b, mid(f)) && holds(f, mid(b))); if (!f || (f.left >= b.left - 15 && f.right <= b.right + 15)) continue;
+    const box = trimLine(page, { ...b, left: Math.min(b.left, f.left), right: Math.max(b.right, f.right) });
+    if (written(page, { ...b, right: b.left, left: box.left }) || written(page, { ...b, left: b.right, right: box.right })) out.set(line, box);
+  }
+  return out;
 }
 /** Writing on the page that stands outside all of its `lines` ([{box, words}]), as lines of their own: [{box, at: how many of `lines` come before it}]. */
 function strayLines(page, lines) {
