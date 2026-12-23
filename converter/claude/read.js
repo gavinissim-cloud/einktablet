@@ -142,6 +142,11 @@ If a word can hardly be read at all, still give your best readings of its stroke
 - Easily taken for each other: ב כ פ ; ד ר ך, and a ד with a curl for ק ; ה ח ת ; נ ג ; ז ו ן ; ס ם ט ; ע צ ש ; א and מ or לא ; ל and a tall mark. A small first letter (ש, ל, מ, ד, ה, ב) is easily overlooked.`,
   extras: `Leave out words the writer crossed out. Put a word written above the line where it belongs in the line.`,
 };
+/** "line 4", "lines 1 to 13", "lines 1 to 3, 7, 23 to 32". */
+function linesNamed(nums) {
+  const runs = []; for (const n of nums) if (runs.length && n === runs.at(-1)[1] + 1) runs.at(-1)[1] = n; else runs.push([n, n]);
+  return (nums.length > 1 ? "lines " : "line ") + runs.map(([a, b]) => (a === b ? a : `${a} to ${b}`)).join(", ");
+}
 /** The request for lines `items` ([{n}]) of a page. `lang` is "he" (Hebrew only) or "mix". */
 function linesPrompt({ lang, items, sheets, overview, learned, ruler, kept, first, last, whole }) {
   const nums = items.map((i) => i.n), pics = [];
@@ -177,7 +182,7 @@ ${ruler ? "" : "A cut-out line may show bits of the lines above and below it at 
 ${ruler ? `Answer with one row for each written line, top to bottom, and nothing else:
 #number@top-bottom ${lang === "he" ? "R" : "R or L"} the line's words
 where top and bottom are where the line's writing begins and ends on the blue ruler. For example:
-#1@112-158 R הלך ⟦אצל|אצלו⟧ וכו' שם` : `Answer with one row for each numbered line, in order, and nothing else: ${nums.length === 1 ? `line ${nums[0]}` : `lines ${nums[0]} to ${nums.at(-1)}`}.
+#1@112-158 R הלך ⟦אצל|אצלו⟧ וכו' שם` : `Answer with one row for each numbered line, in order, and nothing else: ${linesNamed(nums)}.
 #number ${lang === "he" ? "R" : "R or L"} the line's words
 For example:
 #${nums[0]} ${lang === "he" ? `R הלך ⟦אצל|אצלו⟧ וכו' שם` : `L They went to ⟦אצל|אצלו⟧ וכו' and ⟦then|there⟧ left`}

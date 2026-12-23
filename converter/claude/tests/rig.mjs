@@ -81,7 +81,7 @@ export const answers = (page, rows, word = "") => page.evaluate(({ rows, word })
   T.of = (k) => T.calls.filter((c) => T.kind(c.prompt) === k);
   T.answer = async (p) => { if (T.kind(p) === "word") return word;
     if (T.kind(p) === "ink") return T.cells.map((c) => { const s = T.ink(c), i = c.opts.indexOf(s.replace(/!$/, "")); return `${c.n} ${i < 0 ? "-" : "ABCDEF"[i] + (s.endsWith("!") ? "!" : "")}`; }).join("\n");
-    if (T.kind(p) === "five") return T.cells.map((c) => `${c.n}${T.wrong?.includes(c.t) ? "!" : ""} ${T.five(c.t).join("|")}`).join("\n") + "\n"; const m = p.match(/nothing else: lines? (\d+)(?: to (\d+))?\./); let o = ""; for (let i = +m[1]; i <= +(m[2] || m[1]); i++) if (T.rows[i - 1]) o += `#${i} ${T.rows[i - 1][0]} ${T.rows[i - 1][1]}\n`; return o; };
+    if (T.kind(p) === "five") return T.cells.map((c) => `${c.n}${T.wrong?.includes(c.t) ? "!" : ""} ${T.five(c.t).join("|")}`).join("\n") + "\n"; const m = p.match(/nothing else: lines? ([\d to,]+)\./)[1].split(", ").map((x) => x.split(" to ").map(Number)); let o = ""; for (const [a, b = a] of m) for (let i = a; i <= b; i++) if (T.rows[i - 1]) o += `#${i} ${T.rows[i - 1][0]} ${T.rows[i - 1][1]}\n`; return o; };
 }, { rows, word });
 export const settled = (page, n = 1) => page.waitForFunction((n) => typeof docs !== "undefined" && state.doc && state.doc.pages.length >= n && !state.reading && docPages(state.doc).every((p) => p.status === "done"), n, { timeout: 30000 });
 /** The page's quiet round of choices is over too. */
