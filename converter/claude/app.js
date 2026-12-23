@@ -220,6 +220,12 @@ function inDoubt(w, list) {
   const opts = []; for (const t of [own, ...list.slice(0, 3).map((x) => wordParts(x).core), ...oppositesOf(own)]) if (hasHebrew(t) && !opts.some((x) => sameWord(x, t))) opts.push(t);
   return opts.length > 1 ? opts.slice(0, 6) : null;
 }
+/** Whether the same word stands elsewhere on the page, beyond doubt, in ink that looks just like this: then it was read right,
+ *  and only written less clearly here. */
+function writtenAlike(page, line, w) {
+  const mine = lookOf(line, w.s); if (!mine) return false;
+  return page.lines.some((l) => l.box && l.words.some((x) => { if (x === w || isUnsure(x) || x.q || !sameWord(wordParts(x.t).core, wordParts(w.t).core)) return false; const look = lookOf(l, x.s); return !!look && lookApart(mine, look) < 0.34; }));
+}
 /** What the ink says a word is (t: null when it is none of the words it could be). It is changed only when that is plain, and
  *  never when the person has settled it or is looking at it; it is always left to be checked, with what was read at first beside it. */
 function byInk(page, line, w, t, sure) {
@@ -228,7 +234,7 @@ function byInk(page, line, w, t, sure) {
   if (t && sameWord(t, own.core)) { if (sure && w.u === 2) delete w.u; return; } // (2: only this round doubted it)
   w.u = 1; if (!t) return;
   const now = own.pre + t + own.post;
-  if (!sure || state.sel?.word === w) { w.a = uniq([now, ...(w.a || [])]).slice(0, 7); return; }
+  if (!sure || state.sel?.word === w || writtenAlike(page, line, w)) { w.a = uniq([now, ...(w.a || [])]).slice(0, 7); return; }
   const before = lineText(line); w.a = uniq([w.t, ...(w.a || [])]).filter((x) => !sameWord(x, now)).slice(0, 7); w.f = w.t; w.t = now;
   inFinal(page, line, before);
 }
@@ -256,6 +262,7 @@ async function pageChoices(page) {
       onPart: () => store.save(page),
     });
     const doubts = doubtful().map(({ line, w }) => ({ id: line.id, w, t: w.t, line: line.box, box: wordBox(canvas, line, w.s), opts: w.q })).filter((x) => x.box);
+    if (doubts.length) await study(page);
     if (doubts.length) await readInk(canvas, doubts, {
       lang: langOf(page), writer: writerOf(docOf(page)), lines: readLinesOf(page), signal: ctl.signal,
       onWord: ({ id, w, t }, said) => {

@@ -33,6 +33,11 @@ const start = async (five, ink, { before = () => {}, mode = "#langMix + span", l
   check(w[3].t === "אסור" && w[3].u && w[3].a[0] === "מותר", "nor one they are looking at: it is offered", JSON.stringify(w[3])); check((await page.locator(".opts button").first().textContent()).startsWith("מותר"), "at once");
   check(w[2].t === "לוקח" && w[2].u && w[2].a[0] === "לוקט", "a reading that isn't plain is only offered", JSON.stringify(w[2])); check(!/still change/.test(await page.textContent("#notice")), "and the notice goes"); await page.close();
 }
+{ // the same word stands elsewhere in ink that looks alike, and there it was sure: a less clear one is not made into another word
+  const two = ["then the לוקח can go to the street today", "and one more time the לוקח goes back to him"];
+  const page = await start({}, { "לוקח": "לוקט!" }, { list: two.map((t) => ["L", t]), text: two, before: (p) => p.evaluate(() => { let n = 0; const f = T.five; T.five = (w) => (w === "לוקח" && !n++ ? ["לוקט", "לוקס"] : f(w)); }) }); await chosen(page);
+  const w = await words(page); check(await page.evaluate(() => T.of("ink").length) === 1 && w.every((x) => x.t === "לוקח") && w.filter((x) => x.u && x.a[0] === "לוקט").length === 1, "a word that looks like the same word elsewhere is kept, and only marked", JSON.stringify(w)); await page.close();
+}
 { // a word changed by its ink changes in the document too
   const page = await start({ "חייב": ["פטור"] }, { "חייב": "פטור!" }, { before: (p) => p.evaluate(() => { const ok = T.answer; T.answer = async (q, i, n) => { if (T.kind(q) === "ink") await new Promise((r) => { T.go = r; }); return ok(q, i, n); }; }) });
   await page.waitForFunction(() => T.go); await page.evaluate(() => { const d = state.doc; d.final = { paras: paragraphs(docPages(d).map((p) => p.lines), d.flow), pages: [...d.pages] }; T.go(); }); await chosen(page);
